@@ -1,10 +1,11 @@
 using System.Diagnostics;
 using System.IO;
+using System.Text.Json;
 
 namespace Suspicion.Launcher;
 
-/// <summary>Spotify Connect account card state; see contract addendum §1.3.</summary>
-public enum SpotifyAccountState { NoClientId, Ready, Connecting, Connected }
+/// <summary>Spotify Connect account card state (§C2): no effective Client ID, ready, connecting, connected or API rate-limited.</summary>
+public enum SpotifyAccountState { NoClientId, Ready, Connecting, Connected, Limited }
 
 /// <summary>
 /// Music facade behind <see cref="MainForm.Music"/>: the local file player plus the two online sources
@@ -22,6 +23,11 @@ public sealed class LauncherMusic : IDisposable
     private const string SdkUnavailableText = "Spotify playback isn't available right now — using preview mode.";
     private const string ExpiredText = "Spotify session expired — reconnect.";
     private const string DisconnectedText = "Disconnected from Spotify.";
+    private const string WaitingText = "Waiting for Spotify sign-in in your browser...";
+    public const string InvalidClientIdText = "Client ID should be 1-64 letters or digits.";
+    public const string ClientIdSavedText = "Client ID saved — press Connect Spotify.";
+    public const string ClientIdClearedText = "Client ID cleared — using built-in one-click sign-in.";
+    public const string ClientIdClearedNoBuiltInText = "Client ID cleared — paste a Client ID to connect.";
 
     private readonly LauncherPaths _paths;
     private LauncherSettings _settings;
@@ -42,6 +48,7 @@ public sealed class LauncherMusic : IDisposable
     private bool _hostSuppressed;
     private bool _hostNeedsLoad;
     private bool _spotifyConnected;
+    private bool _spotifyLimited;
     private bool _spotifyConnecting;
     private CancellationTokenSource? _connectCts;
     private int _connectEpoch;
@@ -75,30 +82,87 @@ public sealed class LauncherMusic : IDisposable
         _hostSuppressed = string.Equals((Environment.GetEnvironmentVariable("SUSPICION_MUSIC_HOST") ?? string.Empty).Trim(), "off", StringComparison.OrdinalIgnoreCase);
         if (_hostSuppressed)
             _webViewAvailable = false;
-        // Reconcile the account cache against the token file before any paint can read it (§1.7).
-        var reconciled = false;
-        if (settings.SpotifyClientId is null)
-        {
-            TokenStore.Delete(paths);
-            if (settings.SpotifyDisplayName is not null) { settings.SpotifyDisplayName = null; reconciled = true; }
-            if (settings.SpotifyPremium) { settings.SpotifyPremium = false; reconciled = true; }
-            _spotifyConnected = false;
-        }
-        else if (TokenStore.HasToken(paths))
-        {
-            _spotifyConnected = true;
-        }
-        else
-        {
-            _spotifyConnected = false;
-            if (settings.SpotifyDisplayName is not null) { settings.SpotifyDisplayName = null; reconciled = true; }
-            if (settings.SpotifyPremium) { settings.SpotifyPremium = false; reconciled = true; }
-        }
-        if (reconciled)
-            SaveSettings();
+        // Reconcile the account cache against the token file before any paint can read it (§C4):
+        // legacy built-in ID normalizes to null, saved custom IDs stay active, tokens are bound to their Client ID.
+        ReconcileSpotifyAccount();
         _player.Changed += OnLocalChanged;
         _player.Failed += OnLocalFailed;
         _volTimer.Tick += (_, _) => FlushVolume();
+        if (_spotifyConnected)
+            _ = RefreshSpotifyProfileAsync();
+    }
+
+    /// <summary>
+    /// §C4 startup/migration reconcile: normalize legacy built-in ID to null, keep valid custom IDs,
+    /// delete tokens minted for another Client ID (or legacy tokens without one unless a saved custom matches).
+    /// </summary>
+    private void ReconcileSpotifyAccount()
+    {
+        var save = false;
+        if (string.Equals(_settings.SpotifyClientId, SpotifyAuth.BuiltInClientId, StringComparison.Ordinal))
+        {
+            _settings.SpotifyClientId = null;
+            save = true;
+        }
+        else if (_settings.SpotifyClientId is not null)
+        {
+            var normalized = MusicSources.NormalizeClientId(_settings.SpotifyClientId);
+            if (!string.Equals(normalized, _settings.SpotifyClientId, StringComparison.Ordinal))
+            {
+                _settings.SpotifyClientId = normalized;
+                save = true;
+            }
+        }
+        var savedCustom = _settings.SpotifyClientId;
+        var effective = SpotifyAuth.EffectiveClientId(savedCustom);
+        var token = TokenStore.Load(_paths);
+        if (token is not null)
+        {
+            var keep = !string.IsNullOrEmpty(token.ClientId)
+                ? effective is not null && string.Equals(token.ClientId, effective, StringComparison.Ordinal)
+                : savedCustom is not null && effective is not null && string.Equals(savedCustom, effective, StringComparison.Ordinal);
+            if (!keep)
+            {
+                TokenStore.Delete(_paths);
+                token = null;
+            }
+        }
+        var connected = token is not null;
+        if (_spotifyConnected != connected)
+            _spotifyConnected = connected;
+        if (!connected)
+        {
+            _spotifyLimited = false;
+            if (_settings.SpotifyDisplayName is not null) { _settings.SpotifyDisplayName = null; save = true; }
+            if (_settings.SpotifyPremium) { _settings.SpotifyPremium = false; save = true; }
+        }
+        if (save || (_settings.SpotifyClientId is null && HasLegacyBuiltInSpotifyClientIdOnDisk()))
+            SaveSettings();
+    }
+
+    /// <summary>
+    /// LauncherSettings.Normalize nulls a legacy built-in SpotifyClientId in memory before reconcile runs;
+    /// if no token exists nothing else marks the settings dirty, so check the raw JSON to persist the cleanup (§C4).
+    /// </summary>
+    private bool HasLegacyBuiltInSpotifyClientIdOnDisk()
+    {
+        try
+        {
+            if (!File.Exists(_paths.SettingsFile))
+                return false;
+            using var doc = JsonDocument.Parse(File.ReadAllText(_paths.SettingsFile));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (!prop.Name.Equals(nameof(LauncherSettings.SpotifyClientId), StringComparison.OrdinalIgnoreCase))
+                    continue;
+                return prop.Value.ValueKind == JsonValueKind.String &&
+                       string.Equals(prop.Value.GetString()?.Trim(), SpotifyAuth.BuiltInClientId, StringComparison.Ordinal);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+        return false;
     }
 
     private void SaveSettings()
@@ -131,6 +195,10 @@ public sealed class LauncherMusic : IDisposable
         _spotify.ClearLink();
         LoadSavedLink(_soundCloud, settings.MusicExternalUrlSoundCloud);
         LoadSavedLink(_spotify, settings.MusicExternalUrlSpotify);
+        // A restored backup may carry a different SpotifyClientId: rebind/clear the token before paint.
+        ReconcileSpotifyAccount();
+        if (_spotifyConnected && !_profileChecked)
+            _ = RefreshSpotifyProfileAsync();
         Changed?.Invoke();
     }
 
@@ -154,15 +222,18 @@ public sealed class LauncherMusic : IDisposable
     public bool OnlineReady => _host is { IsPageReady: true };
     public bool WebViewAvailable => _webViewAvailable;
     public bool SpotifyConnected => _spotifyConnected;
-    public string? SpotifyClientId => MusicSources.NormalizeClientId(_settings.SpotifyClientId);
+    public string? SpotifyClientId => SpotifyAuth.EffectiveClientId(_settings.SpotifyClientId);
+    public EffectiveClientSource SpotifyClientSource => SpotifyAuth.ResolveClientId(_settings.SpotifyClientId).Source;
+    public string? SavedSpotifyClientId => _settings.SpotifyClientId;
     public string? SpotifyDisplayName => MusicSources.NormalizeDisplayName(_settings.SpotifyDisplayName);
     public bool SpotifyConnecting => _spotifyConnecting;
+    public bool SpotifyLimited => _spotifyLimited;
     public bool SpotifyPremium => _settings.SpotifyPremium;
     public SpotifyAccountState SpotifyAccountState =>
-        _spotifyConnected ? SpotifyAccountState.Connected
+        SpotifyClientId is null ? SpotifyAccountState.NoClientId
         : _spotifyConnecting ? SpotifyAccountState.Connecting
-        : SpotifyClientId is not null ? SpotifyAccountState.Ready
-        : SpotifyAccountState.NoClientId;
+        : _spotifyConnected ? (_spotifyLimited ? SpotifyAccountState.Limited : SpotifyAccountState.Connected)
+        : SpotifyAccountState.Ready;
     public bool SpotifyCanConnect => SpotifyAccountState == SpotifyAccountState.Ready;
     public bool StartAtSupported => _source == MusicSourceKind.Local;
     public int StartSecond => _source == MusicSourceKind.Local ? _player.StartSecond : 0;
@@ -388,7 +459,11 @@ public sealed class LauncherMusic : IDisposable
             if (!_webViewAvailable)
                 SetStatus(RuntimeMissingText, true);
             else
+            {
+                if (kind == MusicSourceKind.Spotify && _spotifyConnected && _spotifyLimited)
+                    SetStatus(LimitedStatusForEffective(), false);
                 _ = ActivateCurrentOnlineAsync(forceLoad: true);
+            }
         }
         Changed?.Invoke();
     }
@@ -450,51 +525,6 @@ public sealed class LauncherMusic : IDisposable
         Changed?.Invoke();
     }
 
-    /// <summary>Validates and stores/clears the opt-in Spotify Client ID (account card, §1.7). True when accepted.</summary>
-    public bool SaveSpotifyClientId(string? raw)
-    {
-        if (_disposed)
-            return false;
-        if (!MusicSources.TryNormalizeClientId(raw, out var normalized))
-        {
-            SetStatus(MusicSources.ClientIdErrorMessage, true);
-            Changed?.Invoke();
-            return false;
-        }
-        var changed = !string.Equals(normalized, _settings.SpotifyClientId, StringComparison.Ordinal);
-        if (changed)
-        {
-            if (_spotifyConnecting)
-                CancelSpotifyConnect();
-            TokenStore.Delete(_paths);
-            _settings.SpotifyDisplayName = null;
-            _settings.SpotifyPremium = false;
-            _spotifyConnected = false;
-            _spotifySdkBlocked = false;
-            _spotifyNotPremium = false;
-            _spotifyAuthRetried = false;
-            _profileChecked = false;
-            _settings.SpotifyClientId = normalized;
-            SaveSettings();
-            SetStatus(normalized is null
-                ? "Client ID cleared — Spotify plays 30 s previews."
-                : "Client ID saved — press Connect Spotify.", false);
-        }
-        else
-        {
-            SetStatus(_spotifyConnected ? null : "Client ID saved — press Connect Spotify.", false);
-        }
-        if (_host is { IsPageReady: true })
-        {
-            EnsureSpotifyPageMode("embed");
-            _spotify.ActiveSdk = false;
-            if (_source == MusicSourceKind.Spotify && _spotify.Link is not null)
-                _ = LoadSpotifyEmbedAsync(_spotify.Link, _spotify.IsPlaying || _spotify.LastAutoplay);
-        }
-        Changed?.Invoke();
-        return true;
-    }
-
     private void CancelSpotifyConnect()
     {
         _connectEpoch++;
@@ -504,31 +534,83 @@ public sealed class LauncherMusic : IDisposable
 
     public void ConnectSpotify()
     {
-        if (_disposed || _spotifyConnecting)
+        if (_disposed || SpotifyAccountState != SpotifyAccountState.Ready)
             return;
         var clientId = SpotifyClientId;
         if (clientId is null)
-        {
-            SetStatus("Add a Spotify Client ID first.", true);
-            Changed?.Invoke();
             return;
-        }
         _ = ConnectSpotifyAsync(clientId);
     }
+
+    /// <summary>§C4 Save button / Enter: store a custom Client ID, empty clears it; invalid input reports and keeps the old value.</summary>
+    public bool SaveSpotifyClientId(string? raw)
+    {
+        if (_disposed)
+            return false;
+        var v = (raw ?? string.Empty).Trim();
+        string? next = null;
+        if (v.Length > 0)
+        {
+            if (!MusicSources.TryNormalizeClientId(v, out var normalized) || normalized is null)
+            {
+                SetStatus(InvalidClientIdText, true);
+                Changed?.Invoke();
+                return false;
+            }
+            next = normalized;
+        }
+        // Saving the bundled ID as custom would make the built-in look like a dashboard app; keep it implicit.
+        if (string.Equals(next, SpotifyAuth.BuiltInClientId, StringComparison.Ordinal))
+            next = null;
+        var before = SpotifyAuth.EffectiveClientId(_settings.SpotifyClientId);
+        var settingsChanged = !string.Equals(_settings.SpotifyClientId, next, StringComparison.Ordinal);
+        if (settingsChanged)
+            _settings.SpotifyClientId = next;
+        var after = SpotifyAuth.EffectiveClientId(_settings.SpotifyClientId);
+        var effectiveChanged = !string.Equals(before, after, StringComparison.Ordinal);
+        if (effectiveChanged)
+        {
+            ClearSpotifySessionState();
+            if (next is null)
+                SetStatus(SpotifyAuth.IsEnvOff() ? ClientIdClearedNoBuiltInText : ClientIdClearedText, false);
+            else
+                SetStatus(ClientIdSavedText, false);
+            if (_host is { IsPageReady: true } && _source == MusicSourceKind.Spotify)
+            {
+                EnsureSpotifyPageMode("embed");
+                _spotify.ActiveSdk = false;
+                if (_spotify.Link is not null)
+                    _ = LoadSpotifyEmbedAsync(_spotify.Link, _spotify.IsPlaying || _spotify.LastAutoplay);
+            }
+        }
+        if (settingsChanged || effectiveChanged)
+            SaveSettings();
+        Changed?.Invoke();
+        return true;
+    }
+
+    private void ClearSpotifySessionState()
+    {
+        CancelSpotifyConnect();
+        TokenStore.Delete(_paths);
+        _spotifyConnected = false;
+        _spotifyLimited = false;
+        _spotifySdkBlocked = false;
+        _spotifyNotPremium = false;
+        _spotifyAuthRetried = false;
+        _profileChecked = false;
+        _settings.SpotifyDisplayName = null;
+        _settings.SpotifyPremium = false;
+    }
+
+    private string LimitedStatusForEffective() =>
+        SpotifyClientId is { } id && SpotifyAuth.IsBuiltInClientId(id) ? SpotifyAuth.LimitedStatusText : SpotifyAuth.RateLimitedText;
 
     public void DisconnectSpotify()
     {
         if (_disposed)
             return;
-        CancelSpotifyConnect();
-        TokenStore.Delete(_paths);
-        _settings.SpotifyDisplayName = null;
-        _settings.SpotifyPremium = false;
-        _spotifyConnected = false;
-        _spotifySdkBlocked = false;
-        _spotifyNotPremium = false;
-        _spotifyAuthRetried = false;
-        _profileChecked = false;
+        ClearSpotifySessionState();
         SaveSettings();
         SetStatus(DisconnectedText, false);
         if (_host is { IsPageReady: true } && _source == MusicSourceKind.Spotify)
@@ -541,20 +623,12 @@ public sealed class LauncherMusic : IDisposable
         Changed?.Invoke();
     }
 
-    /// <summary>Drops a dead Spotify session (refresh failed / SDK auth error) but keeps the saved Client ID.</summary>
+    /// <summary>Drops a dead Spotify session (refresh failed / SDK auth error); the effective Client ID stays.</summary>
     public void ExpireSpotifySession()
     {
         if (_disposed)
             return;
-        CancelSpotifyConnect();
-        TokenStore.Delete(_paths);
-        _settings.SpotifyDisplayName = null;
-        _settings.SpotifyPremium = false;
-        _spotifyConnected = false;
-        _spotifySdkBlocked = false;
-        _spotifyNotPremium = false;
-        _spotifyAuthRetried = false;
-        _profileChecked = false;
+        ClearSpotifySessionState();
         SaveSettings();
         SetStatus(ExpiredText, true);
         if (_host is { IsPageReady: true } && _source == MusicSourceKind.Spotify)
@@ -573,8 +647,7 @@ public sealed class LauncherMusic : IDisposable
 
     private OnlineSource OnlineFor(MusicSourceKind kind) => kind == MusicSourceKind.Spotify ? _spotify : _soundCloud;
 
-    // Do not gate on /me.product: Personal-mode apps no longer receive it. The page decides via not-premium / sdk-unavailable.
-    private bool SpotifySdkEligible => _spotifyConnected && SpotifyClientId is not null && !_spotifySdkBlocked;
+    private bool SpotifySdkEligible => _spotifyConnected && !_spotifyLimited && SpotifyClientId is not null && !_spotifySdkBlocked;
 
     private double TokenRemainingSeconds()
     {
@@ -724,6 +797,7 @@ public sealed class LauncherMusic : IDisposable
             {
                 // Token vanished (corrupt/expired file) while the cached flag said connected.
                 _spotifyConnected = false;
+                _spotifyLimited = false;
                 _settings.SpotifyPremium = false;
                 _settings.SpotifyDisplayName = null;
                 SaveSettings();
@@ -747,6 +821,8 @@ public sealed class LauncherMusic : IDisposable
             ExpireSpotifySession();
             return;
         }
+        if (_spotifyConnected && _spotifyLimited && _statusText is null)
+            SetStatus(LimitedStatusForEffective(), false);
         if (_spotifyConnected && _spotifyNotPremium)
             SetStatus(NotPremiumText, false);
         await LoadSpotifyEmbedAsync(link, autoplay);
@@ -810,13 +886,47 @@ public sealed class LauncherMusic : IDisposable
         try
         {
             var me = await SpotifyAuth.GetMeAsync(clientId, _paths);
-            if (_disposed || me is null)
+            if (_disposed || !_spotifyConnected || !string.Equals(SpotifyClientId, clientId, StringComparison.Ordinal))
                 return;
-            var name = MusicSources.NormalizeDisplayName(me.Value.DisplayName);
-            if (name is not null)
+            if (me.Status == SpotifyAuth.MeStatus.RateLimited)
+            {
+                // 429 on /me is "connected but limited", never an auth failure (§C2/C3).
+                _spotifyLimited = true;
+                _spotifySdkBlocked = true;
+                if (_source == MusicSourceKind.Spotify)
+                    SetStatus(LimitedStatusForEffective(), false);
+                Changed?.Invoke();
+                return;
+            }
+            if (me.Status != SpotifyAuth.MeStatus.Ok)
+            {
+                // Transport/non-429 failure: allow the next /me probe (load/startup) to try again for Limited detection.
+                if (me.Status == SpotifyAuth.MeStatus.Failed)
+                    _profileChecked = false;
+                return;
+            }
+            var changed = false;
+            var name = MusicSources.NormalizeDisplayName(me.DisplayName);
+            if (name is not null && !string.Equals(_settings.SpotifyDisplayName, name, StringComparison.Ordinal))
+            {
                 _settings.SpotifyDisplayName = name;
-            // Premium tier is persisted from the SDK outcome (MarkSpotifySdkWorking / not-premium), not /me.product.
-            SaveSettings();
+                changed = true;
+            }
+            if (_settings.SpotifyPremium != me.Premium)
+            {
+                _settings.SpotifyPremium = me.Premium;
+                changed = true;
+            }
+            if (_spotifyLimited)
+            {
+                _spotifyLimited = false;
+                changed = true;
+            }
+            if (changed)
+            {
+                SaveSettings();
+                Changed?.Invoke();
+            }
         }
         catch (Exception ex) when (ex is IOException or System.Net.Http.HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException)
         {
@@ -827,11 +937,12 @@ public sealed class LauncherMusic : IDisposable
     private async Task ConnectSpotifyAsync(string clientId)
     {
         _spotifyConnecting = true;
+        _spotifyLimited = false;
         _connectEpoch++;
         var epoch = _connectEpoch;
         _connectCts?.Dispose();
         _connectCts = new CancellationTokenSource();
-        SetStatus("Waiting for Spotify sign-in in your browser...", false);
+        SetStatus(WaitingText, false);
         Changed?.Invoke();
         try
         {
@@ -841,11 +952,12 @@ public sealed class LauncherMusic : IDisposable
             _spotifyConnecting = false;
             if (!result.Ok)
             {
-                SetStatus(string.IsNullOrWhiteSpace(result.Error) ? "Spotify sign-in failed. Try Connect again." : result.Error!, true);
+                SetStatus(string.IsNullOrWhiteSpace(result.Error) ? SpotifyAuth.GenericFailedText : result.Error!, true);
                 Changed?.Invoke();
                 return;
             }
             _spotifyConnected = true;
+            _spotifyLimited = result.Limited;
             _spotifySdkBlocked = false;
             _spotifyNotPremium = false;
             _spotifyAuthRetried = false;
@@ -853,6 +965,20 @@ public sealed class LauncherMusic : IDisposable
             _settings.SpotifyDisplayName = MusicSources.NormalizeDisplayName(result.DisplayName);
             _settings.SpotifyPremium = result.Premium;
             SaveSettings();
+            if (result.Limited)
+            {
+                // Limited: connected for embed/preview, but Web API/SDK playback is rate-limited. Never prime the SDK.
+                SetStatus(LimitedStatusForEffective(), false);
+                if (_host is { IsPageReady: true } && _source == MusicSourceKind.Spotify)
+                {
+                    EnsureSpotifyPageMode("embed");
+                    _spotify.ActiveSdk = false;
+                    if (_spotify.Link is not null)
+                        _ = LoadSpotifyEmbedAsync(_spotify.Link, _spotify.IsPlaying || _spotify.LastAutoplay);
+                }
+                Changed?.Invoke();
+                return;
+            }
             var name = _settings.SpotifyDisplayName is { Length: > 0 } n ? n : "Spotify";
             SetStatus("Connected as " + name + ".", false);
             if (_host is { IsPageReady: true } && _source == MusicSourceKind.Spotify)
@@ -876,13 +1002,14 @@ public sealed class LauncherMusic : IDisposable
                     _host?.SendSpotifyToken(token, TokenRemainingSeconds());
                 }
             }
+            Changed?.Invoke();
         }
         catch (Exception)
         {
             if (_disposed || epoch != _connectEpoch)
                 return;
             _spotifyConnecting = false;
-            SetStatus("Spotify sign-in failed. Try Connect again.", true);
+            SetStatus(SpotifyAuth.GenericFailedText, true);
             Changed?.Invoke();
         }
     }
@@ -1029,8 +1156,32 @@ public sealed class LauncherMusic : IDisposable
                     return;
                 case "sdk-unavailable":
                     _spotifySdkBlocked = true;
-                    SetStatus(string.IsNullOrWhiteSpace(ev.Message) ? SdkUnavailableText : ev.Message!, false);
+                    if (_spotifyConnected && SpotifyClientId is not null)
+                    {
+                        // SDK registration/play failed on a connected account: rate-limited/limited state, embed stays usable.
+                        _spotifyLimited = true;
+                        SetStatus(LimitedStatusForEffective(), false);
+                    }
+                    else
+                    {
+                        SetStatus(string.IsNullOrWhiteSpace(ev.Message) ? SdkUnavailableText : ev.Message!, false);
+                    }
                     FallBackToEmbed(src.LastAutoplay || src.WantPlay);
+                    return;
+                case "limited":
+                    if (_spotifyConnected && SpotifyClientId is not null)
+                    {
+                        // 429 on /me/player/play (music.js): connected but API-rate-limited; keep the embed path (§C2/C3).
+                        _spotifyLimited = true;
+                        _spotifySdkBlocked = true;
+                        SetStatus(LimitedStatusForEffective(), false);
+                        FallBackToEmbed(src.LastAutoplay || src.WantPlay);
+                        return;
+                    }
+                    _spotify.ActiveSdk = false;
+                    RetryableFailure(src);
+                    SetStatus(SpotifyNetworkText, true);
+                    Changed?.Invoke();
                     return;
                 case "auth":
                     if (!_spotifyAuthRetried && _spotifyConnected && SpotifyClientId is not null)

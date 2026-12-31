@@ -10,6 +10,8 @@ internal sealed class SpotifyTokenData
     public string Refresh { get; set; } = string.Empty;
     public string Access { get; set; } = string.Empty;
     public DateTime ExpiresUtc { get; set; }
+    // Client ID the token was minted for; empty on tokens written before binding existed.
+    public string ClientId { get; set; } = string.Empty;
 }
 
 internal static class TokenStore

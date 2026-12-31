@@ -175,6 +175,9 @@ public sealed partial class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        // Closing kills any in-flight precompile child tree before the window exits (quiet cancel, no status repaint).
+        _prepareCanceledByClose = true;
+        CancelPrepareShaders();
         // Design §3: closing the launcher stops a Native session (runtime tree + starter tree while building) before
         // the window exits. Classic close behavior is unchanged.
         if (_plan is { EngineMode: "native" } nativePlan)
@@ -834,11 +837,19 @@ public sealed partial class MainForm : Form
     // ---------- launch / stop ----------
     internal async Task LaunchAsync()
     {
-        if (Busy || IsRunning)
+        if (Busy || IsRunning || PreparingShaders)
+        {
+            if (PreparingShaders)
+            {
+                StatusText = "Preparing shaders — try again when it finishes.";
+                _view.Refresh();
+            }
             return;
+        }
         if (BlockedByPreflight())
             return;
         Busy = true;
+        ResetPrepareResult();
         Music.GameOpen = true;
         Music.Hush();
         StatusText = "Preparing launch...";
@@ -939,11 +950,19 @@ public sealed partial class MainForm : Form
             _view.Refresh();
             return;
         }
-        if (Busy || IsRunning)
+        if (Busy || IsRunning || PreparingShaders)
+        {
+            if (PreparingShaders)
+            {
+                StatusText = "Preparing shaders — try again when it finishes.";
+                _view.Refresh();
+            }
             return;
+        }
         if (BlockedByPreflight())
             return;
         Busy = true;
+        ResetPrepareResult();
         Music.GameOpen = true;
         Music.Hush();
         StatusText = "Preparing benchmark...";

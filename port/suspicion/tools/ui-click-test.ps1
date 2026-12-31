@@ -132,8 +132,7 @@
                  upstream preparing/native-later parent-helper tuples; closing the
                  launcher during an active fake Native session (compiled temp
                  starter spawning a dummy runtime) stops both process trees.
-
-  The -Store folder is wiped and re-seeded at the start of each scenario.
+ is wiped and re-seeded at the start of each scenario.
   Never launches the real game: PLAY is clicked only against an empty Native
   root (preflight error) and a temp fake Native starter/runtime (close test).
 #>
@@ -191,6 +190,7 @@ public static class SClick
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct GUITHREADINFO
@@ -236,6 +236,10 @@ public static class SClick
         {
             if (fgThread != 0 && fgThread != me)
                 attached = AttachThreadInput(me, fgThread, true);
+            // An injected ALT tap satisfies the foreground-lock input rule so
+            // SetForegroundWindow succeeds while another app (browser/terminal) is active.
+            keybd_event(0x12, 0, 0, UIntPtr.Zero);
+            keybd_event(0x12, 0, 2, UIntPtr.Zero);
             BringWindowToTop(h);
             SetForegroundWindow(h);
             return GetForegroundWindow() == h;
@@ -581,6 +585,29 @@ public static class SClick
         PostMessage(h, 0x0202, IntPtr.Zero, p1);         // WM_LBUTTONUP
     }
 
+    // Same reversal wave as Shake but keeps the left button held down (no WM_LBUTTONUP).
+    public static void ShakeHold(IntPtr h, int cx, int cy, int legPx, int legs, int stepsPerLeg, int pauseMs)
+    {
+        IntPtr p0 = (IntPtr)((cy << 16) | (cx & 0xFFFF));
+        PostMessage(h, 0x0200, IntPtr.Zero, p0);
+        Thread.Sleep(60);
+        PostMessage(h, 0x0201, (IntPtr)1, p0);           // WM_LBUTTONDOWN
+        Thread.Sleep(60);
+        int cur = cx;
+        int step = Math.Max(1, legPx / Math.Max(1, stepsPerLeg));
+        for (int legIdx = 0; legIdx < legs; legIdx++)
+        {
+            int dir = (legIdx % 2 == 0) ? -1 : 1;
+            for (int s = 0; s < stepsPerLeg; s++)
+            {
+                cur += dir * step;
+                IntPtr lp = (IntPtr)((cy << 16) | (cur & 0xFFFF));
+                PostMessage(h, 0x0200, (IntPtr)1, lp);   // WM_MOUSEMOVE while MK_LBUTTON
+                Thread.Sleep(pauseMs);
+            }
+        }
+    }
+
     public static void Enter(IntPtr h)
     {
         Key(h, 0x0D);
@@ -848,6 +875,30 @@ function Get-ShotColorCount([string]$Path, [int]$X0, [int]$Y0, [int]$X1, [int]$Y
             }
         }
         return $n
+    } finally {
+        $bmp.Dispose()
+    }
+}
+
+# Rows in a screenshot rect that contain at least MinCount pixels brighter than Lum (text/glyph probe).
+function Get-ShotBrightRowInfo([string]$Path, [int]$X0, [int]$Y0, [int]$X1, [int]$Y1, [int]$Lum = 110, [int]$MinCount = 2) {
+    $bmp = [System.Drawing.Bitmap]::FromFile($Path)
+    try {
+        $rows = @()
+        $pixels = 0
+        for ($y = $Y0; $y -le $Y1; $y++) {
+            $rowCount = 0
+            for ($x = $X0; $x -le $X1; $x++) {
+                $c = $bmp.GetPixel($x, $y)
+                $l = 0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B
+                if ($l -ge $Lum) { $rowCount++; $pixels++ }
+            }
+            if ($rowCount -ge $MinCount) { $rows += $y }
+        }
+        $first = if ($rows.Count -gt 0) { $rows[0] } else { 0 }
+        $last = if ($rows.Count -gt 0) { $rows[-1] } else { 0 }
+        $height = if ($rows.Count -gt 0) { $last - $first + 1 } else { 0 }
+        return [pscustomobject]@{ Pixels = $pixels; Rows = $rows.Count; First = $first; Last = $last; Height = $height }
     } finally {
         $bmp.Dispose()
     }
@@ -1350,23 +1401,26 @@ function New-UnitWav([string]$Path) {
     }
 }
 
-# MusicBox layout at 1360x880 (online-music-contract-addendum.md §1.6).
+# MusicBox layout at 1360x880 (slimepad-play-spotify-design.md §C5/C7 rev2).
 # Panel is bottom-anchored: toggle.Y = h - StatusH(34) - 86 - 44 = 716,
 # panel bottom = toggle.Y - 8 = 708. Row order top-down:
 #   header 22 | chips 26+8 | [online: URL row 30+8] |
-#   [Spotify: SPOTIFY ACCOUNT card 134+8 = 142] | [status 18+6] |
+#   [Spotify: SPOTIFY ACCOUNT card 130 collapsed / 166 expanded (+8)] | [status 18+6] |
 #   track card 64+10 | waveform 46+10 | transport 50 |
 #   volume (HasTrack) 34 | start-at (Local song, not fixed) 34 |
 #   auto (HasTrack) 36 | actions (Local !fixed, or online with URL) 42 |
 #   playlist 18+44+30 | pad 12
-# Account card: a=(28, y, 288, 134); ix=38, iw=268.
-#   Client ID field (38, a.Y+22, 192, 28) centre (134, a.Y+36); overlay TextBox.
-#   Save (238, a.Y+22, 68, 28) centre (272, a.Y+36).
-#   Action row (38, a.Y+54, 268, 28) centre (172, a.Y+68) Connect / Disconnect.
+# Account card: a=(28, y, 288, cardH); ix=38, iw=268.
+#   Action row (38, a.Y+32, 268, 30) centre (172, a.Y+47): Connect / Disconnect.
+#   Expanded only: Client ID field (38, a.Y+68, 200, 30) centre (138, a.Y+83);
+#   Save (244, a.Y+68, 62, 30) centre (275, a.Y+83).
+#   Help yHelp = a.Y+70 collapsed / a.Y+106 expanded, lines 9.2px lh 13.04.
+#   Toggle link rect (38, yHelp+38, 268, 14) centre (172, yHelp+45).
 function Get-MusicLayout {
     param(
         [switch]$Online,
         [switch]$Spotify,
+        [switch]$SpotifyExpanded,
         [switch]$HasTrack,
         [switch]$LocalSong,
         [switch]$FixedSong,
@@ -1377,9 +1431,10 @@ function Get-MusicLayout {
     $hasStart = (-not $Online) -and $LocalSong -and (-not $FixedSong)
     $hasAuto = [bool]$HasTrack
     $hasActions = (-not $FixedSong) -and ((-not $Online) -or [bool]$HasTrack)
+    $cardH = if ($SpotifyExpanded) { 166.0 } else { 130.0 }
     $ph = 14.0 + 22.0 + 34.0
     if ($Online) { $ph += 38.0 }
-    if ($Spotify) { $ph += 142.0 }
+    if ($Spotify) { $ph += ($cardH + 8.0) }
     if ($HasStatus) { $ph += 24.0 }
     $ph += 74.0 + 56.0 + 50.0
     if ($hasVolume) { $ph += 34.0 }
@@ -1411,18 +1466,20 @@ function Get-MusicLayout {
     $accountActionCy = $null
     if ($Spotify) {
         $cardY = $y
-        $clientFieldCx = 134.0
-        $clientFieldCy = $cardY + 36.0
-        $clientSaveCx = 272.0
-        $clientSaveCy = $cardY + 36.0
+        $clientFieldCx = 138.0
+        $clientFieldCy = $cardY + 83.0
+        $clientSaveCx = 275.0
+        $clientSaveCy = $cardY + 83.0
         $accountActionCx = 172.0
-        $accountActionCy = $cardY + 68.0
-        $y += 142.0
+        $accountActionCy = $cardY + 47.0
+        $y += ($cardH + 8.0)
     }
     $statusY = $y
     $statusCenterY = $statusY + 9.0
     if ($HasStatus) { $y += 24.0 }
     $trackY = $y
+    $helpY = if ($null -ne $cardY) { $cardY + $(if ($SpotifyExpanded) { 106.0 } else { 70.0 }) } else { $null }
+    $toggleLinkY = if ($null -ne $helpY) { $helpY + 38.0 } else { $null }
     # Bottom-anchored rows: below actions = playlist title 18 + row 44 + paragraph 30 + pad 12.
     $panelBottom = $panelY + $ph
     $actionsY = $panelBottom - (42.0 + 18.0 + 44.0 + 30.0 + 12.0)
@@ -1458,14 +1515,21 @@ function Get-MusicLayout {
         CardX               = if ($null -ne $cardY) { 28.0 } else { $null }
         CardY               = $cardY
         CardW               = if ($null -ne $cardY) { 288.0 } else { $null }
-        CardH               = if ($null -ne $cardY) { 134.0 } else { $null }
-        CardBottom          = if ($null -ne $cardY) { $cardY + 134.0 } else { $null }
+        CardH               = if ($null -ne $cardY) { $cardH } else { $null }
+        CardBottom          = if ($null -ne $cardY) { $cardY + $cardH } else { $null }
         ClientFieldCx       = $clientFieldCx
         ClientFieldCy       = $clientFieldCy
         ClientSaveCx        = $clientSaveCx
         ClientSaveCy        = $clientSaveCy
         AccountActionCx     = $accountActionCx
         AccountActionCy     = $accountActionCy
+        HelpY               = $helpY
+        HelpLineH           = 13.04
+        ToggleLinkY         = $toggleLinkY
+        ToggleCenterX       = 172.0
+        ToggleCenterY       = if ($null -ne $toggleLinkY) { $toggleLinkY + 7.0 } else { $null }
+        PillY               = if ($null -ne $cardY) { $cardY + 8.0 } else { $null }
+        PillRightX          = 306.0
         StatusY             = $statusY
         StatusCenterY       = $statusCenterY
         TrackY              = $trackY
@@ -1604,9 +1668,20 @@ function Get-SidebarHits([string]$ActiveGroup) {
 # Runs SuspicionLauncher.exe as a CLI child with redirected UTF-8 stdout/stderr.
 # The exe is GUI-subsystem, so PowerShell's & operator returns no captured output.
 function Invoke-LauncherCli([string]$ExePath, [string[]]$Arguments, [hashtable]$ExtraEnv = @{}, [int]$TimeoutMs = 20000) {
+    $args2 = @($Arguments)
+    # --plan resolves SuspicionVI.exe beside the launcher. A published exe under
+    # build\publish has no engine beside it; point --plan at the port-root copy.
+    if (($args2 -contains '--plan') -and -not ($args2 -contains '--engine')) {
+        $sibling = Join-Path (Split-Path -Path $ExePath -Parent) 'SuspicionVI.exe'
+        if (-not (Test-Path -LiteralPath $sibling)) {
+            foreach ($cand in @((Join-Path $suspicionRoot 'SuspicionVI.exe'), (Join-Path $suspicionRoot 'dist\suspicion\SuspicionVI.exe'))) {
+                if (Test-Path -LiteralPath $cand) { $args2 += @('--engine', $cand); break }
+            }
+        }
+    }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $ExePath
-    foreach ($a in @($Arguments)) { $psi.ArgumentList.Add([string]$a) }
+    foreach ($a in @($args2)) { $psi.ArgumentList.Add([string]$a) }
     $psi.WorkingDirectory = Split-Path -Path $ExePath -Parent
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -2131,6 +2206,11 @@ function Invoke-Models {
 function Invoke-Extras {
     Write-Host '--- scenario: extras ---'
     Reset-Store -Root $Store -LastPage 'settings'
+    # Seed stale persisted slime coordinates (old bottom-right default) to prove the tray home ignores them.
+    $seedJsonPath = Join-Path $Store 'config\launcher.json'
+    $seedText = [System.IO.File]::ReadAllText($seedJsonPath)
+    $seedText = $seedText.Replace('"SlimeExplosions": 0,', '"SlimeExplosions": 0,' + "`n  `"SlimeX`": 0.955,`n  `"SlimeY`": 0.93,")
+    [System.IO.File]::WriteAllText($seedJsonPath, $seedText, (New-Object System.Text.UTF8Encoding($false)))
     $outLog = Join-Path $OutDir 'extras-fx.log'
     if (Test-Path -LiteralPath $outLog) { Remove-Item -LiteralPath $outLog -Force }
     $proc = $null
@@ -2176,161 +2256,189 @@ function Invoke-Extras {
         $tintOk = Wait-JsonField -Path $jsonPath -Field 'SlimeColor' -Expected 2 -TimeoutMs 2500
         Assert-True $tintOk 'extras: slime tint swatch writes SlimeColor=2' ("SlimeColor=" + (Read-JsonRetry $jsonPath).SlimeColor)
 
-        # 4) Drag slime from its default spot (0.955,0.93) to (1080,640); hold still before
-        # release so it is placed, not thrown. The hold must exceed the 0.22 s throw-release window.
-        [SClick]::ForceForeground($proc.Main) | Out-Null
-        [SClick]::Drag($proc.Shell, 1298, 812, 1080, 640, 10, 320)
-        $sx = -1.0
-        $sy = -1.0
-        $dragOk = $false
-        $swDrag = [System.Diagnostics.Stopwatch]::StartNew()
-        while ($swDrag.ElapsedMilliseconds -lt 3000) {
-            $jsonAfterDrag = Read-JsonRetry $jsonPath
-            if ($null -ne $jsonAfterDrag -and $null -ne $jsonAfterDrag.SlimeX -and $null -ne $jsonAfterDrag.SlimeY) {
-                $sx = [double]$jsonAfterDrag.SlimeX
-                $sy = [double]$jsonAfterDrag.SlimeY
-                if ($sx -gt 0.76 -and $sx -lt 0.82 -and $sy -gt 0.70 -and $sy -lt 0.77) { $dragOk = $true; break }
-            }
-            Start-Sleep -Milliseconds 80
-        }
-        Assert-True $dragOk 'extras: dragging the slime saves new normalised SlimeX/SlimeY' ("SlimeX=$sx SlimeY=$sy")
-        Start-Sleep -Milliseconds 300
-        $shotDrag = Save-Shot $proc.Main 'extras-02-slime-moved.png'
-        Assert-True ($shotDrag.Hash -ne $shotSeasonOff.Hash) 'extras: slime drag repaints the window'
+        # 4) Slimepad tray: SeasonalFx.cs geometry at 1360x880 (SidebarW=228, TopH=64,
+        # StatusH=34, SlimeBoxW=124, SlimeBoxH=104, margin=10, home offY=62):
+        # box x=238..362, y=732..836; home anchor (300, 794).
+        # Reset-Store seeded stale persisted SlimeX/SlimeY (0.955, 0.93); the product ignores
+        # them and always paints the slime in the bottom-left tray.
+        $boxLeft = 238; $boxTop = 732; $boxW = 124; $boxH = 104
+        $homeX = 300; $homeY = 794
+        $homeNX = [Math]::Round($homeX / 1360.0, 6)
+        $homeNY = [Math]::Round($homeY / 880.0, 6)
+        Start-Sleep -Milliseconds 500
+        $shotTray = Save-Shot $proc.Main 'extras-02-slime-tray.png'
+        $trayRim = Get-ShotColorCount -Path $shotTray.Path -X0 $boxLeft -Y0 $boxTop -X1 ($boxLeft + $boxW) -Y1 ($boxTop + $boxH) -R 82 -G 98 -B 124 -Tol 10
+        # Frame/scrollbar greys in the far right column can sit near the rim colour; tight
+        # tolerance keeps only the box's actual 4 px steel rim (~1760 px in the tray box).
+        $farRim = Get-ShotColorCount -Path $shotTray.Path -X0 1200 -Y0 760 -X1 1352 -Y1 870 -R 82 -G 98 -B 124 -Tol 10
+        Assert-True ($trayRim -gt 500) 'extras: slime tray box is painted at the bottom-left (238,732,124x104)' ("rimPixels=$trayRim farRim=$farRim")
+        Assert-True ($farRim -lt 60) 'extras: no slime tray box at the old bottom-right spot' ("farRim=$farRim")
+        $jsonStale = Read-JsonRetry $jsonPath
+        $staleKept = ($null -ne $jsonStale) -and ([Math]::Abs([double]$jsonStale.SlimeX - 0.955) -lt 0.002) -and ([Math]::Abs([double]$jsonStale.SlimeY - 0.93) -lt 0.002) -and ([int]$jsonStale.SlimeExplosions -eq 0)
+        Assert-True $staleKept 'extras: stale persisted SlimeX/SlimeY are left untouched at launch (ignored, home is the tray)' ("SlimeX=$($jsonStale.SlimeX) SlimeY=$($jsonStale.SlimeY)")
 
-        $petX = [int][Math]::Round($sx * 1360.0)
-        $petY = [int][Math]::Round($sy * 880.0)
-
-        # 5a) Gentle shake: 6 reversals (5 pips) must not pop it.
+        # 5a) Gentle shake while held: 6 reversals (5 pips) must not pop or drop while the
+        # slime is still grabbed; releasing after the hold falls straight down.
+        $respawnBeforeShake = Get-FxEvents $outLog 'respawn'
         [SClick]::ForceForeground($proc.Main) | Out-Null
-        [SClick]::Shake($proc.Shell, $petX, $petY, 40, 6, 4, 40)
+        [SClick]::ShakeHold($proc.Shell, $homeX, $homeY, 40, 6, 4, 40)
         Start-Sleep -Milliseconds 700
         $jsonPartial = Read-JsonRetry $jsonPath
-        $partialOk = ($null -ne $jsonPartial) -and ([int]$jsonPartial.SlimeExplosions -eq 0)
-        Assert-True $partialOk 'extras: 6 shake reversals are tolerated (no explosion)' ("explosions=$($jsonPartial.SlimeExplosions) shakeEvents=$(Get-FxEvents $outLog 'shake')")
+        $partialOk = ($null -ne $jsonPartial) -and ([int]$jsonPartial.SlimeExplosions -eq 0) -and ((Get-FxEvents $outLog 'drop') -eq 0) -and ((Get-FxEvents $outLog 'throw') -eq 0)
+        Assert-True $partialOk 'extras: 6 shake reversals while held are tolerated (no explosion, no drop, no throw)' ("explosions=$($jsonPartial.SlimeExplosions) drop=$(Get-FxEvents $outLog 'drop') throw=$(Get-FxEvents $outLog 'throw')")
         $partialPips = Get-FxEvents $outLog 'shake'
         Assert-True ($partialPips -ge 4) 'extras: shake pips count up during a partial shake' ("shake events=$partialPips")
-        Start-Sleep -Milliseconds 1200
+        # Hold still long enough to stale the raw pointer velocity, then release: always falls.
+        Start-Sleep -Milliseconds 300
+        [SClick]::ReleaseLeft($proc.Shell, $homeX, $homeY)
+        $boomHold = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 1 -TimeoutMs 2500
+        $dropHold = Get-FxEvents $outLog 'drop'
+        $throwHold = Get-FxEvents $outLog 'throw'
+        Assert-True ($boomHold -and ($dropHold -eq 1) -and ($throwHold -eq 0)) 'extras: release after holding still falls immediately (drop, no throw)' ("explosions=$((Read-JsonRetry $jsonPath).SlimeExplosions) drop=$dropHold throw=$throwHold wall=$(Get-FxEvents $outLog 'wall')")
+        $respawn1 = Wait-FxEvents $outLog 'respawn' ($respawnBeforeShake + 1) 5500
+        Assert-True $respawn1 'extras: slime respawns in the tray after the held-release drop (~3.8s)' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
+        $jsonHome1 = Read-JsonRetry $jsonPath
+        $staleKept1 = ($null -ne $jsonHome1) -and ([Math]::Abs([double]$jsonHome1.SlimeX - 0.955) -lt 0.002) -and ([Math]::Abs([double]$jsonHome1.SlimeY - 0.93) -lt 0.002)
+        Assert-True $staleKept1 'extras: respawn leaves stale persisted SlimeX/SlimeY untouched (home is always the tray)' ("SlimeX=$($jsonHome1.SlimeX) SlimeY=$($jsonHome1.SlimeY)")
 
-        # 5b) Full shake: 10 reversals -> 9 pips -> explosion 1.
+        # 5b) Full shake: 10 reversals -> 9 pips -> burst explosion 2 (from the tray).
+        Start-Sleep -Milliseconds 250
         [SClick]::ForceForeground($proc.Main) | Out-Null
-        [SClick]::Shake($proc.Shell, $petX, $petY, 40, 10, 4, 30)
-        $boom1 = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 1 -TimeoutMs 2500
-        Assert-True $boom1 'extras: 9 shake reversals explode it (SlimeExplosions=1)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
+        [SClick]::Shake($proc.Shell, $homeX, $homeY, 40, 10, 4, 30)
+        $boom1 = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 2 -TimeoutMs 2500
+        Assert-True $boom1 'extras: 9 shake reversals explode it (SlimeExplosions=2)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
         $explodeEvents = Get-FxEvents $outLog 'explode'
-        Assert-True ($explodeEvents -eq 1) 'extras: one explosion per shake' ("explode events=$explodeEvents")
+        Assert-True ($explodeEvents -eq 2) 'extras: one explosion per death (explode events=2)' ("explode events=$explodeEvents")
         $burstEvents = Get-FxEvents $outLog 'burst'
         Assert-True ($burstEvents -eq 1) 'extras: heavy shake logs a full-window slime burst' ("burst events=$burstEvents")
         $shakeEvents = Get-FxEvents $outLog 'shake'
         Assert-True ($shakeEvents -ge 13) 'extras: shake pips are logged up to 9 before the pop' ("shake events=$shakeEvents")
         Start-Sleep -Milliseconds 150
         $shotBoom = Save-Shot $proc.Main 'extras-03-exploded.png'
-        Assert-True ($shotBoom.Hash -ne $shotDrag.Hash) 'extras: explosion repaints the window'
-        $respawn1 = Wait-FxEvents $outLog 'respawn' 1 5500
-        Assert-True $respawn1 'extras: slime respawns after ~4s' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
+        Assert-True ($shotBoom.Hash -ne $shotTray.Hash) 'extras: explosion repaints the window'
+        $respawn2 = Wait-FxEvents $outLog 'respawn' ($respawnBeforeShake + 2) 5500
+        Assert-True $respawn2 'extras: slime respawns after ~4s' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
 
-        # 5b-hold) Fast yank while still holding must not launch; stopping then releasing drops in place.
+        # 5c) Touch / click-release with no drag falls immediately: drop -> floor -> explode -> tray.
         Start-Sleep -Milliseconds 250
-        $jsonHome = Read-JsonRetry $jsonPath
-        $homeX = [int][Math]::Round([double]$jsonHome.SlimeX * 1360.0)
-        $homeY = [int][Math]::Round([double]$jsonHome.SlimeY * 880.0)
-        [SClick]::DragHold($proc.Shell, $homeX, $homeY, 1080, 640, 4)
-        Start-Sleep -Milliseconds 260
-        $heldStable = ([int](Read-JsonRetry $jsonPath).SlimeExplosions -eq 1) -and ((Get-FxEvents $outLog 'throw') -eq 0)
-        Assert-True $heldStable 'extras: fast yank while held does not throw or explode' ("throw events=$(Get-FxEvents $outLog 'throw')")
-        [SClick]::ReleaseLeft($proc.Shell, 1080, 640)
-        Start-Sleep -Milliseconds 500
-        $jsonPlaced = Read-JsonRetry $jsonPath
-        $placed = ($null -ne $jsonPlaced) -and ([int]$jsonPlaced.SlimeExplosions -eq 1) -and ((Get-FxEvents $outLog 'throw') -eq 0)
-        Assert-True $placed 'extras: release after holding still places the slime, no throw' ("throw events=$(Get-FxEvents $outLog 'throw') explosions=$($jsonPlaced.SlimeExplosions)")
-        $homeX = [int][Math]::Round([double]$jsonPlaced.SlimeX * 1360.0)
-        $homeY = [int][Math]::Round([double]$jsonPlaced.SlimeY * 880.0)
-        $homeNX = [double]$jsonPlaced.SlimeX
-        $homeNY = [double]$jsonPlaced.SlimeY
+        $dropBefore = Get-FxEvents $outLog 'drop'
+        $throwBefore = Get-FxEvents $outLog 'throw'
+        $wallBefore = Get-FxEvents $outLog 'wall'
+        $respawnBefore = Get-FxEvents $outLog 'respawn'
+        [SClick]::ForceForeground($proc.Main) | Out-Null
+        [SClick]::Click($proc.Shell, $homeX, $homeY)
+        $boomClick = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 3 -TimeoutMs 2500
+        Assert-True $boomClick 'extras: touch/click-release with no drag falls immediately (SlimeExplosions=3)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
+        $clickDropOk = ((Get-FxEvents $outLog 'drop') -eq ($dropBefore + 1)) -and ((Get-FxEvents $outLog 'throw') -eq $throwBefore) -and ((Get-FxEvents $outLog 'wall') -ge ($wallBefore + 1))
+        Assert-True $clickDropOk 'extras: click-release logs a drop and a floor wall hit, never a throw' ("drop=$(Get-FxEvents $outLog 'drop')/$($dropBefore + 1) throw=$(Get-FxEvents $outLog 'throw')/$throwBefore wall=$(Get-FxEvents $outLog 'wall')")
+        $respawnClick = Wait-FxEvents $outLog 'respawn' ($respawnBefore + 1) 5500
+        Assert-True $respawnClick 'extras: slime respawns after the click-release drop' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
 
-        # 5c) Throw: fast drag toward the upper-right wall, release while moving.
-        [SClick]::Drag($proc.Shell, $homeX, $homeY, 1200, 560, 6)
-        $throwOk = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 2 -TimeoutMs 2500
-        if (-not $throwOk) {
-            # A UI-thread stall can put more than 140 ms between the last move and mouse-up,
-            # so the release is treated as a place. Retry the throw from the placed home toward
-            # the left wall; the assertions below still require a real throw to log a wall hit.
-            $jsonRetry = Read-JsonRetry $jsonPath
-            if (($null -ne $jsonRetry) -and ([int]$jsonRetry.SlimeExplosions -eq 1) -and ((Get-FxEvents $outLog 'throw') -eq 0)) {
-                $homeX = [int][Math]::Round([double]$jsonRetry.SlimeX * 1360.0)
-                $homeY = [int][Math]::Round([double]$jsonRetry.SlimeY * 880.0)
-                $homeNX = [double]$jsonRetry.SlimeX
-                $homeNY = [double]$jsonRetry.SlimeY
-                [SClick]::Drag($proc.Shell, $homeX, $homeY, 260, 240, 6)
-                $throwOk = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 2 -TimeoutMs 3000
-            }
-        }
-        Assert-True $throwOk 'extras: thrown slime collides with a wall and explodes (SlimeExplosions=2)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
-        $throwEvents = Get-FxEvents $outLog 'throw'
-        Assert-True ($throwEvents -ge 1) 'extras: release with velocity starts a throw' ("throw events=$throwEvents")
-        $wallEvents = Get-FxEvents $outLog 'wall'
-        Assert-True ($wallEvents -ge 1) 'extras: wall collision is logged' ("wall events=$wallEvents")
-        Start-Sleep -Milliseconds 180
-        $shotSplat = Save-Shot $proc.Main 'extras-03b-wall-splat.png'
-        Assert-True ($shotSplat.Hash -ne $shotBoom.Hash -and $shotSplat.Hash -ne $shotDrag.Hash) 'extras: wall splat repaints the window'
-        $jsonDuringSplat = Read-JsonRetry $jsonPath
-        $homeKept = ($null -ne $jsonDuringSplat) -and ([Math]::Abs([double]$jsonDuringSplat.SlimeX - $homeNX) -lt 0.002) -and ([Math]::Abs([double]$jsonDuringSplat.SlimeY - $homeNY) -lt 0.002)
-        Assert-True $homeKept 'extras: splat keeps the pre-grab home as the saved slime position' ("SlimeX=$($jsonDuringSplat.SlimeX) SlimeY=$($jsonDuringSplat.SlimeY) home=$homeNX,$homeNY")
-        $respawnThrow = Wait-FxEvents $outLog 'respawn' 2 5500
-        Assert-True $respawnThrow 'extras: slime regenerates after the wall splat (~3.8s)' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
+        # 5d) Small slow drag (30 px) while holding does not launch; release falls immediately.
+        Start-Sleep -Milliseconds 250
+        $dropBefore = Get-FxEvents $outLog 'drop'
+        $throwBefore = Get-FxEvents $outLog 'throw'
+        $respawnBefore = Get-FxEvents $outLog 'respawn'
+        [SClick]::ForceForeground($proc.Main) | Out-Null
+        [SClick]::DragHold($proc.Shell, $homeX, $homeY, ($homeX + 30), ($homeY - 20), 4)
         Start-Sleep -Milliseconds 300
-        $shotRegen = Save-Shot $proc.Main 'extras-03c-regenerated.png'
-        Assert-True ($shotRegen.Hash -ne $shotSplat.Hash) 'extras: regenerated slime at home redraws over the splat'
+        $heldStable = ([int](Read-JsonRetry $jsonPath).SlimeExplosions -eq 3) -and ((Get-FxEvents $outLog 'drop') -eq $dropBefore) -and ((Get-FxEvents $outLog 'throw') -eq $throwBefore)
+        Assert-True $heldStable 'extras: fast yank while held does not throw, drop or explode' ("drop=$(Get-FxEvents $outLog 'drop') throw=$(Get-FxEvents $outLog 'throw') explosions=$((Read-JsonRetry $jsonPath).SlimeExplosions)")
+        [SClick]::ReleaseLeft($proc.Shell, ($homeX + 30), ($homeY - 20))
+        $boomSmall = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 4 -TimeoutMs 2500
+        $smallOk = $boomSmall -and ((Get-FxEvents $outLog 'drop') -eq ($dropBefore + 1)) -and ((Get-FxEvents $outLog 'throw') -eq $throwBefore)
+        Assert-True $smallOk 'extras: small drag release falls immediately (drop, no throw, SlimeExplosions=4)' ("explosions=$((Read-JsonRetry $jsonPath).SlimeExplosions) drop=$(Get-FxEvents $outLog 'drop') throw=$(Get-FxEvents $outLog 'throw')")
+        $respawnSmall = Wait-FxEvents $outLog 'respawn' ($respawnBefore + 1) 5500
+        Assert-True $respawnSmall 'extras: slime respawns in the tray after the small-drag fall' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
 
-        # 5d) Gentle flick: a short 60 px flick (3 steps of 20 px / 45 ms, ~440 px/s) from the
-        # placed home. Release velocity sits in the lowered gentle range (>= 260 px/s) and the
-        # launch is lifted to the 420 px/s minimum, so it still crosses to a wall under gravity.
-        $throwBeforeG = Get-FxEvents $outLog 'throw'
-        $wallBeforeG = Get-FxEvents $outLog 'wall'
-        $respawnBeforeG = Get-FxEvents $outLog 'respawn'
-        [SClick]::DragTimed($proc.Shell, $homeX, $homeY, ($homeX - 60), $homeY, 3, 45)
-        $gentleOk = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 3 -TimeoutMs 2500
-        if (-not $gentleOk) {
-            # A UI-thread stall can put more than the release window between the last move and
-            # mouse-up, turning the flick into a place. Retry once from the placed home; the
-            # assertions below still require a real gentle throw to hit a wall.
-            $jsonRetryG = Read-JsonRetry $jsonPath
-            if (($null -ne $jsonRetryG) -and ([int]$jsonRetryG.SlimeExplosions -eq 2) -and ((Get-FxEvents $outLog 'throw') -eq $throwBeforeG)) {
-                $homeX = [int][Math]::Round([double]$jsonRetryG.SlimeX * 1360.0)
-                $homeY = [int][Math]::Round([double]$jsonRetryG.SlimeY * 880.0)
-                $homeNX = [double]$jsonRetryG.SlimeX
-                $homeNY = [double]$jsonRetryG.SlimeY
-                [SClick]::DragTimed($proc.Shell, $homeX, $homeY, ($homeX + 60), $homeY, 3, 45)
-                $gentleOk = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 3 -TimeoutMs 3000
-            }
+        # 5e) Flick throw: 60 px timed flick (3 steps of 20 px / 45 ms) still launches and
+        # dies on a wall, then respawns in the tray.
+        Start-Sleep -Milliseconds 250
+        $throwBeforeF = Get-FxEvents $outLog 'throw'
+        $wallBeforeF = Get-FxEvents $outLog 'wall'
+        $respawnBeforeF = Get-FxEvents $outLog 'respawn'
+        [SClick]::ForceForeground($proc.Main) | Out-Null
+        [SClick]::DragTimed($proc.Shell, $homeX, $homeY, ($homeX + 60), $homeY, 3, 45)
+        $expFlick = 5
+        $flickOk = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected $expFlick -TimeoutMs 3000
+        if ((-not $flickOk) -or ((Get-FxEvents $outLog 'throw') -eq $throwBeforeF)) {
+            # UI-thread stall turned the flick into a drop (already exploded). Wait for the
+            # tray respawn, then flick again; the assertions still require a real throw.
+            $null = Wait-FxEvents $outLog 'respawn' ($respawnBeforeF + 1) 5500
+            Start-Sleep -Milliseconds 250
+            [SClick]::ForceForeground($proc.Main) | Out-Null
+            [SClick]::DragTimed($proc.Shell, $homeX, $homeY, ($homeX + 60), $homeY, 3, 45)
+            $expFlick = [int](Read-JsonRetry $jsonPath).SlimeExplosions + 1
+            $flickOk = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected $expFlick -TimeoutMs 3000
         }
-        Assert-True $gentleOk 'extras: gentle 60 px flick throws the slime and it explodes on a wall (SlimeExplosions=3)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
-        Assert-True ((Get-FxEvents $outLog 'throw') -eq ($throwBeforeG + 1)) 'extras: gentle flick logs exactly one throw' ("throw events=$((Get-FxEvents $outLog 'throw')) before=$throwBeforeG")
-        Assert-True ((Get-FxEvents $outLog 'wall') -eq ($wallBeforeG + 1)) 'extras: gentle throw collides with a wall and logs the hit' ("wall events=$((Get-FxEvents $outLog 'wall')) before=$wallBeforeG")
-        $jsonGentle = Read-JsonRetry $jsonPath
-        $homeKeptGentle = ($null -ne $jsonGentle) -and ([Math]::Abs([double]$jsonGentle.SlimeX - $homeNX) -lt 0.002) -and ([Math]::Abs([double]$jsonGentle.SlimeY - $homeNY) -lt 0.002)
-        Assert-True $homeKeptGentle 'extras: gentle throw keeps the pre-grab home as the saved slime position' ("SlimeX=$($jsonGentle.SlimeX) SlimeY=$($jsonGentle.SlimeY) home=$homeNX,$homeNY")
-        $respawnGentle = Wait-FxEvents $outLog 'respawn' ($respawnBeforeG + 1) 5500
-        Assert-True $respawnGentle 'extras: slime respawns at home after the gentle throw (~3.8s)' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
+        Assert-True $flickOk "extras: flick throw kills the slime on a wall (SlimeExplosions=$expFlick)" ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
+        Assert-True ((Get-FxEvents $outLog 'throw') -eq ($throwBeforeF + 1)) 'extras: flick logs exactly one throw' ("throw events=$((Get-FxEvents $outLog 'throw')) before=$throwBeforeF")
+        Assert-True ((Get-FxEvents $outLog 'wall') -ge ($wallBeforeF + 1)) 'extras: flick throw collides with a wall and logs the hit' ("wall events=$((Get-FxEvents $outLog 'wall')) before=$wallBeforeF")
+        $respawnFlick = Wait-FxEvents $outLog 'respawn' ($respawnBeforeF + 1) 5500
+        Assert-True $respawnFlick 'extras: slime respawns in the tray after the flick throw (~3.8s)' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
+        $jsonFlick = Read-JsonRetry $jsonPath
+        $flickHome = ($null -ne $jsonFlick) -and ([Math]::Abs([double]$jsonFlick.SlimeX - 0.955) -lt 0.002) -and ([Math]::Abs([double]$jsonFlick.SlimeY - 0.93) -lt 0.002)
+        Assert-True $flickHome 'extras: flick-throw respawn leaves stale SlimeX/SlimeY untouched (home is the tray)' ("SlimeX=$($jsonFlick.SlimeX) SlimeY=$($jsonFlick.SlimeY)")
         Start-Sleep -Milliseconds 250
-        $shotGentleRegen = Save-Shot $proc.Main 'extras-03d-gentle-regen.png'
-        Assert-True ($shotGentleRegen.Hash -ne $shotSplat.Hash) 'extras: gentle-throw respawn repaints the home spot'
+        $shotRegen = Save-Shot $proc.Main 'extras-03c-regenerated.png'
+        Assert-True ($shotRegen.Hash -ne $shotBoom.Hash) 'extras: regenerated slime at home redraws over the splat'
 
-        # 6) Double-click pops the respawned slime -> explosion 4.
+        # 5f) Double-click pops the respawned slime mid-air: first click arms the 0.38 s drop
+        # timer, the second click (Clicks=2) pops it before the timer fires -> explosion +1,
+        # no drop logged, respawns in the tray.
         Start-Sleep -Milliseconds 250
+        $dropBeforeD = Get-FxEvents $outLog 'drop'
+        $respawnBeforeD = Get-FxEvents $outLog 'respawn'
+        [SClick]::ForceForeground($proc.Main) | Out-Null
         [SClick]::DoubleClick($proc.Shell, $homeX, $homeY)
-        $boom2 = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 4 -TimeoutMs 2500
-        Assert-True $boom2 'extras: double-click explodes the respawned slime (SlimeExplosions=4)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
-        $respawn2 = Wait-FxEvents $outLog 'respawn' ($respawnBeforeG + 2) 5500
-        Assert-True $respawn2 'extras: slime respawns after the double-click pop' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
+        $expDouble = $expFlick + 1
+        $boom2 = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected $expDouble -TimeoutMs 2500
+        Assert-True $boom2 "extras: double-click explodes the respawned slime (SlimeExplosions=$expDouble)" ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
+        Assert-True ((Get-FxEvents $outLog 'drop') -eq $dropBeforeD) 'extras: double-click pops mid-air on the second click (no drop fall logged)' ("drop events=$((Get-FxEvents $outLog 'drop')) before=$dropBeforeD burst=$(Get-FxEvents $outLog 'burst')")
+        $respawn2d = Wait-FxEvents $outLog 'respawn' ($respawnBeforeD + 1) 5500
+        Assert-True $respawn2d 'extras: slime respawns after the double-click pop' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
 
-        # 7) Right-click kills the respawned slime -> explosion 5.
+        # 5g) Right-click kills the respawned slime in the tray -> explosion +1.
         Start-Sleep -Milliseconds 250
+        $dropBeforeR = Get-FxEvents $outLog 'drop'
+        $respawnBeforeR = Get-FxEvents $outLog 'respawn'
+        [SClick]::ForceForeground($proc.Main) | Out-Null
         [SClick]::RightClick($proc.Shell, $homeX, $homeY)
-        $boom3 = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 5 -TimeoutMs 2500
-        Assert-True $boom3 'extras: right-click kills the respawned slime (SlimeExplosions=5)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
-        $respawn3 = Wait-FxEvents $outLog 'respawn' ($respawnBeforeG + 3) 5500
+        $expRight = $expDouble + 1
+        $boom3 = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected $expRight -TimeoutMs 2500
+        Assert-True $boom3 "extras: right-click kills the respawned slime (SlimeExplosions=$expRight)" ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
+        Assert-True ((Get-FxEvents $outLog 'drop') -eq $dropBeforeR) 'extras: right-click kill does not log a drop' ("drop events=$((Get-FxEvents $outLog 'drop')) before=$dropBeforeR")
+        $respawn3 = Wait-FxEvents $outLog 'respawn' ($respawnBeforeR + 1) 5500
         Assert-True $respawn3 'extras: slime respawns after the right-click pop' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
+
+        # 5h) Resize to 1240x850 anchors the tray bottom-left again: box top = 850-34-10-104 =
+        # 702..806, home anchor (300, 764). Clicking the new home drops the slime; respawn
+        # saves the resized home.
+        Start-Sleep -Milliseconds 250
+        [SClick]::SetWindowPos($proc.Main, [IntPtr]::Zero, 40, 30, 1240, 850, 0x0014) | Out-Null
+        Start-Sleep -Milliseconds 800
+        $shotMinTray = Save-Shot $proc.Main 'extras-06-slime-resize-1240x850.png'
+        $minRim = Get-ShotColorCount -Path $shotMinTray.Path -X0 $boxLeft -Y0 702 -X1 ($boxLeft + $boxW) -Y1 806 -R 82 -G 98 -B 124 -Tol 10
+        $oldBottomRim = Get-ShotColorCount -Path $shotMinTray.Path -X0 $boxLeft -Y0 807 -X1 ($boxLeft + $boxW) -Y1 836 -R 82 -G 98 -B 124 -Tol 10
+        Assert-True ($minRim -gt 500) 'extras: resizing to 1240x850 anchors the slime tray box at y=702..806' ("rimPixels=$minRim")
+        Assert-True ($oldBottomRim -lt 20) 'extras: resized tray no longer paints the 1360x880 bottom strip' ("oldBottomRim=$oldBottomRim")
+        $expBeforeResize = [int](Read-JsonRetry $jsonPath).SlimeExplosions
+        $dropBeforeZ = Get-FxEvents $outLog 'drop'
+        [SClick]::ForceForeground($proc.Main) | Out-Null
+        [SClick]::Click($proc.Shell, 300, 764)
+        $boomResize = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected ($expBeforeResize + 1) -TimeoutMs 2500
+        $resizeClickOk = $boomResize -and ((Get-FxEvents $outLog 'drop') -eq ($dropBeforeZ + 1))
+        Assert-True $resizeClickOk 'extras: resized tray anchors the slime home at (300,764) — click-release drops it' ("explosions=$((Read-JsonRetry $jsonPath).SlimeExplosions)")
+        $respawnResize = Wait-FxEvents $outLog 'respawn' ($respawnBeforeR + 2) 5500
+        $jsonResize = Read-JsonRetry $jsonPath
+        $resizeHomeOk = $respawnResize -and ($null -ne $jsonResize) -and ([Math]::Abs([double]$jsonResize.SlimeX - 0.955) -lt 0.002) -and ([Math]::Abs([double]$jsonResize.SlimeY - 0.93) -lt 0.002) -and ([int]$jsonResize.SlimeExplosions -eq ($expBeforeResize + 1))
+        Assert-True $resizeHomeOk 'extras: after resize the click at (300,764) drops the re-anchored tray slime; stale SlimeX/SlimeY stay untouched' ("respawn=$respawnResize explosions=$($jsonResize.SlimeExplosions) expected=$($expBeforeResize + 1) SlimeX=$($jsonResize.SlimeX) SlimeY=$($jsonResize.SlimeY)")
+        [SClick]::SetWindowPos($proc.Main, [IntPtr]::Zero, 40, 30, 1360, 880, 0x0014) | Out-Null
+        Start-Sleep -Milliseconds 800
+        $shotBackTray = Save-Shot $proc.Main 'extras-06b-slime-resize-back-1360x880.png'
+        $backRim = Get-ShotColorCount -Path $shotBackTray.Path -X0 $boxLeft -Y0 $boxTop -X1 ($boxLeft + $boxW) -Y1 ($boxTop + $boxH) -R 82 -G 98 -B 124 -Tol 10
+        Assert-True ($backRim -gt 500) 'extras: resizing back to 1360x880 restores the bottom-left tray at y=732..836' ("rimPixels=$backRim")
+        $expTotal = [int](Read-JsonRetry $jsonPath).SlimeExplosions
 
         # 8) Slime off: drag/right-click at its spot are inert, idle window is static.
         [SClick]::Click($proc.Shell, [int]$toggleX, [int]$slimeToggleY)
@@ -2341,8 +2449,8 @@ function Invoke-Extras {
         [SClick]::RightClick($proc.Shell, 940, 530)
         Start-Sleep -Milliseconds 300
         $jsonAfterAttempt = Read-JsonRetry $jsonPath
-        $inert = ($null -ne $jsonAfterAttempt) -and ([double]$jsonAfterAttempt.SlimeX -eq [double]$jsonBefore.SlimeX) -and ([double]$jsonAfterAttempt.SlimeY -eq [double]$jsonBefore.SlimeY) -and ([int]$jsonAfterAttempt.SlimeExplosions -eq 5)
-        Assert-True $inert 'extras: with slime off, drag and right-click at its spot change nothing' ("SlimeX=$($jsonAfterAttempt.SlimeX) SlimeY=$($jsonAfterAttempt.SlimeY) explosions=$($jsonAfterAttempt.SlimeExplosions)")
+        $inert = ($null -ne $jsonAfterAttempt) -and ([double]$jsonAfterAttempt.SlimeX -eq [double]$jsonBefore.SlimeX) -and ([double]$jsonAfterAttempt.SlimeY -eq [double]$jsonBefore.SlimeY) -and ([int]$jsonAfterAttempt.SlimeExplosions -eq $expTotal)
+        Assert-True $inert 'extras: with slime off, drag and right-click at its spot change nothing' ("SlimeX=$($jsonAfterAttempt.SlimeX) SlimeY=$($jsonAfterAttempt.SlimeY) explosions=$($jsonAfterAttempt.SlimeExplosions) expected=$expTotal")
 
         [SClick]::Move($proc.Shell, 620, 40)
         Start-Sleep -Milliseconds 800
@@ -2367,8 +2475,8 @@ function Invoke-Extras {
         Pass 'extras: launcher restarts for persistence check'
         Start-Sleep -Milliseconds 900
         $jsonRestart = Read-JsonRetry $jsonPath
-        $persisted = ($null -ne $jsonRestart) -and ([bool]$jsonRestart.SeasonalFx -eq $false) -and ([bool]$jsonRestart.SlimePet -eq $false) -and ([int]$jsonRestart.SlimeColor -eq 2) -and ([int]$jsonRestart.SlimeExplosions -eq 5)
-        Assert-True $persisted 'extras: settings persist across restart (SeasonalFx=false, SlimePet=false, SlimeColor=2, SlimeExplosions=5)' ("SeasonalFx=$($jsonRestart.SeasonalFx) SlimePet=$($jsonRestart.SlimePet) SlimeColor=$($jsonRestart.SlimeColor) SlimeExplosions=$($jsonRestart.SlimeExplosions)")
+        $persisted = ($null -ne $jsonRestart) -and ([bool]$jsonRestart.SeasonalFx -eq $false) -and ([bool]$jsonRestart.SlimePet -eq $false) -and ([int]$jsonRestart.SlimeColor -eq 2) -and ([int]$jsonRestart.SlimeExplosions -eq $expTotal)
+        Assert-True $persisted "extras: settings persist across restart (SeasonalFx=false, SlimePet=false, SlimeColor=2, SlimeExplosions=$expTotal)" ("SeasonalFx=$($jsonRestart.SeasonalFx) SlimePet=$($jsonRestart.SlimePet) SlimeColor=$($jsonRestart.SlimeColor) SlimeExplosions=$($jsonRestart.SlimeExplosions) expected=$expTotal")
         [SClick]::Move($proc.Shell, 620, 40)
         Start-Sleep -Milliseconds 300
         $shotReA = Save-Shot $proc.Main 'extras-07-restart-off-a.png'
@@ -3095,9 +3203,260 @@ function Invoke-Music {
     }
 }
 
+# Music account card (slimepad-play-spotify-design.md §C1/C5/C7 rev2) test helpers.
+function New-MusicEnv {
+    param([string]$Stub = 'premium', [string]$ClientId = '', [string]$HostMode = 'off')
+    return @{
+        SUSPICION_MUSIC_HOST = $HostMode
+        SUSPICION_SPOTIFY_AUTH_STUB = $Stub
+        SUSPICION_SPOTIFY_CLIENT_ID = $ClientId
+    }
+}
+
+function Open-SpotifyBox {
+    param([object]$Proc, [switch]$SeededSpotify, [switch]$Expanded)
+    # Retry the whole open sequence: the first posted click can miss while the shell is still warming up,
+    # and a foreground app can swallow the music key. A successful attempt ends with a visible TextBox.
+    for ($try = 0; $try -lt 4; $try++) {
+        [SClick]::ForceForeground($Proc.Main) | Out-Null
+        Start-Sleep -Milliseconds 120
+        Click-At $Proc.Shell 114 734
+        Start-Sleep -Milliseconds 750
+        if (-not $SeededSpotify) {
+            $layLocal = Get-MusicLayout
+            Click-At $Proc.Shell ([int][Math]::Round($layLocal.ChipSpotifyX)) ([int][Math]::Round($layLocal.ChipSpotifyY))
+            Start-Sleep -Milliseconds 800
+        }
+        if (@([SClick]::ChildEdits($Proc.Shell, $true)).Count -gt 0) { break }
+    }
+    return (Get-MusicLayout -Online -Spotify -HasStatus -SpotifyExpanded:$Expanded)
+}
+
+function Ensure-MusicBoxOpen {
+    param([object]$Proc, [switch]$SeededSpotify, [switch]$Expanded)
+    # A posted click that lands outside the panel closes the box; reopen it via the music key
+    # before acting on the card so a lost foreground beat never cascades into a fake state failure.
+    if (@([SClick]::ChildEdits($Proc.Shell, $true)).Count -eq 0) {
+        [SClick]::ForceForeground($Proc.Main) | Out-Null
+        Start-Sleep -Milliseconds 120
+        Open-SpotifyBox -Proc $Proc -SeededSpotify:$SeededSpotify -Expanded:$Expanded | Out-Null
+    }
+    return (Get-MusicLayout -Online -Spotify -HasStatus -SpotifyExpanded:$Expanded)
+}
+
+function Get-ShotBrightCount {
+    param([string]$Path, [int]$X0, [int]$Y0, [int]$X1, [int]$Y1, [int]$MinLum = 140)
+    $bmp = [System.Drawing.Bitmap]::FromFile($Path)
+    try {
+        $n = 0
+        for ($y = $Y0; $y -le $Y1; $y++) {
+            for ($x = $X0; $x -le $X1; $x++) {
+                $c = $bmp.GetPixel($x, $y)
+                $lum = 0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B
+                if ($lum -ge $MinLum) { $n++ }
+            }
+        }
+        return $n
+    } finally {
+        $bmp.Dispose()
+    }
+}
+
+function Get-ShotCardLineRowCounts {
+    param([string]$Path, [int[]]$Rows)
+    $bmp = [System.Drawing.Bitmap]::FromFile($Path)
+    try {
+        $out = @{}
+        foreach ($y in $Rows) {
+            if ($y -lt 0 -or $y -ge $bmp.Height) { continue }
+            $n = 0
+            for ($x = 45; $x -le 300; $x++) {
+                $c = $bmp.GetPixel($x, $y)
+                if ($c.R -ge 14 -and $c.R -le 44 -and $c.G -ge 24 -and $c.G -le 58 -and $c.B -ge 42 -and $c.B -le 86 -and $c.B -gt $c.G -and $c.G -gt $c.R) { $n++ }
+            }
+            $out[$y] = $n
+        }
+        return $out
+    } finally {
+        $bmp.Dispose()
+    }
+}
+
+function Assert-CardGeometry {
+    param([string]$Shot, [double]$CardY, [int]$ExpectedH, [string]$Label)
+    $cy = [int][Math]::Round($CardY)
+    $wrongH = if ($ExpectedH -eq 130) { 166 } else { 130 }
+    $topRows = @(($cy - 2)..($cy + 2))
+    $botRows = @(($cy + $ExpectedH - 2)..($cy + $ExpectedH + 2))
+    $wrongRows = @(($cy + $wrongH - 2)..($cy + $wrongH + 2))
+    $all = @($topRows + $botRows + $wrongRows)
+    $counts = Get-ShotCardLineRowCounts -Path $Shot -Rows $all
+    $topMax = [int](($topRows | ForEach-Object { [int]$counts[$_] } | Measure-Object -Maximum).Maximum)
+    $botMax = [int](($botRows | ForEach-Object { [int]$counts[$_] } | Measure-Object -Maximum).Maximum)
+    $wrongMax = [int](($wrongRows | ForEach-Object { [int]$counts[$_] } | Measure-Object -Maximum).Maximum)
+    Assert-True ($topMax -ge 200) "$Label card top border at y~$cy" "maxRowMatch=$topMax"
+    Assert-True ($botMax -ge 200) "$Label card bottom border at y~$($cy + $ExpectedH) (h=$ExpectedH)" "maxRowMatch=$botMax"
+    Assert-True ($wrongMax -lt 100) "$Label card has no border at alternate h=$wrongH" "maxRowMatch=$wrongMax"
+}
+
+$script:PillSpecs = @{
+    'READY'        = @{ X0 = 272; X1 = 304; Wrong = 'CONNECTED';   R = 0x3F; G = 0xE7; B = 0xFF; Green = $false }
+    'CONNECTED'    = @{ X0 = 253; X1 = 304; Wrong = 'READY';       R = 0x4C; G = 0xF0; B = 0xAE; Green = $true  }
+    'CONNECTING'   = @{ X0 = 250; X1 = 304; Wrong = 'CONNECTED';   R = 0x3F; G = 0xE7; B = 0xFF; Green = $false }
+    'LIMITED'      = @{ X0 = 264; X1 = 304; Wrong = 'CONNECTED';   R = 0xFF; G = 0xC9; B = 0x6E; Green = $false }
+    'NO CLIENT ID' = @{ X0 = 247; X1 = 304; Wrong = 'READY';       R = 0xFF; G = 0xC9; B = 0x6E; Green = $false }
+}
+
+function Assert-PillCopy {
+    param([string]$Shot, [double]$CardY, [string]$Pill, [string]$Label)
+    $spec = $script:PillSpecs[$Pill]
+    $cy = [int][Math]::Round($CardY)
+    $m = Get-TextTemplateMatch -ShotPath $Shot -Text $Pill -Wrong $spec.Wrong -X0 $spec.X0 -Y0 ($cy + 10) -X1 $spec.X1 -Y1 ($cy + 21) -Px 8 -Bold -Threshold 110
+    $margin = if ($Pill -eq 'CONNECTING') { 0.04 } else { 0.06 }
+    $iouOk = ($null -ne $m) -and ($m.ExpectedIou -ge 0.34) -and ($m.ExpectedIou -gt ($m.WrongIou + $margin))
+    $detail = if ($null -eq $m) { 'template null' } else { "exp=$('{0:F3}' -f $m.ExpectedIou) wrong=$('{0:F3}' -f $m.WrongIou) ink=$($m.InkWidth)x$($m.InkHeight)" }
+    Assert-True $iouOk "$Label pill copy reads '$Pill'" $detail
+    $cnt = Get-ShotColorCount $Shot 210 ($cy + 6) 306 ($cy + 22) $spec.R $spec.G $spec.B 45
+    $green = Get-ShotColorCount $Shot 210 ($cy + 6) 306 ($cy + 22) 0x4C 0xF0 0xAE 45
+    if ($Pill -eq 'CONNECTED') {
+        Assert-True ($cnt -gt 4) "$Label pill color is green" "count=$cnt"
+    } else {
+        $colorName = if ($Pill -eq 'READY' -or $Pill -eq 'CONNECTING') { 'cyan' } else { 'amber' }
+        Assert-True (($cnt -gt 4) -and ($green -eq 0)) "$Label pill color is $colorName with no green" "count=$cnt green=$green"
+    }
+}
+
+function Assert-ActionPrimary {
+    param([string]$Shot, [double]$CardY, [string]$Text, [string]$Wrong, [bool]$Enabled, [string]$Label)
+    $cy = [int][Math]::Round($CardY)
+    $bright = Get-ShotBrightCount -Path $Shot -X0 60 -Y0 ($cy + 39) -X1 284 -Y1 ($cy + 55) -MinLum 140
+    if ($Enabled) {
+        $m = Get-TextTemplateMatch -ShotPath $Shot -Text $Text -Wrong $Wrong -X0 60 -Y0 ($cy + 39) -X1 284 -Y1 ($cy + 55) -Px 11.5 -Bold -Invert -Threshold 140
+        $ok = ($null -ne $m) -and ($m.ExpectedIou -ge 0.60) -and ($m.ExpectedIou -gt ($m.WrongIou + 0.08))
+        $detail = if ($null -eq $m) { 'template null' } else { "exp=$('{0:F3}' -f $m.ExpectedIou) wrong=$('{0:F3}' -f $m.WrongIou) bright=$bright" }
+        Assert-True ($ok -and ($bright -ge 1500)) "$Label primary action is enabled '$Text'" $detail
+    } else {
+        $m = Get-TextTemplateMatch -ShotPath $Shot -Text $Text -Wrong $Wrong -X0 60 -Y0 ($cy + 39) -X1 284 -Y1 ($cy + 55) -Px 11.5 -Bold -Threshold 90
+        $ok = ($null -ne $m) -and ($m.ExpectedIou -ge 0.50) -and ($m.ExpectedIou -gt ($m.WrongIou + 0.08))
+        $detail = if ($null -eq $m) { 'template null' } else { "exp=$('{0:F3}' -f $m.ExpectedIou) wrong=$('{0:F3}' -f $m.WrongIou) bright=$bright" }
+        Assert-True ($ok -and ($bright -le 300)) "$Label primary action is disabled '$Text'" $detail
+    }
+}
+
+function Assert-ActionCard {
+    param([string]$Shot, [double]$CardY, [string]$Text, [string]$Wrong, [string]$Label)
+    $cy = [int][Math]::Round($CardY)
+    $m = Get-TextTemplateMatch -ShotPath $Shot -Text $Text -Wrong $Wrong -X0 48 -Y0 ($cy + 39) -X1 296 -Y1 ($cy + 55) -Px 11.5 -Threshold 60
+    $ok = ($null -ne $m) -and ($m.ExpectedIou -ge 0.55) -and ($m.ExpectedIou -gt ($m.WrongIou + 0.08))
+    $detail = if ($null -eq $m) { 'template null' } else { "exp=$('{0:F3}' -f $m.ExpectedIou) wrong=$('{0:F3}' -f $m.WrongIou) ink=$($m.InkWidth)x$($m.InkHeight)" }
+    Assert-True $ok "$Label action card label '$Text'" $detail
+}
+
+$script:HelpCopySpecs = @{
+    BuiltIn = @{
+        Lines = @("One-click sign-in uses Spotify's public", 'desktop Client ID. Add your own ID for', 'full in-app playback.')
+        Wrong = @('Signs in with your own Spotify Client ID.', 'Dashboard redirect: 127.0.0.1:8000/callback', '(127.0.0.1 literal, no trailing slash).')
+    }
+    Custom = @{
+        Lines = @('Signs in with your own Spotify Client ID.', 'Dashboard redirect: 127.0.0.1:8000/callback', '(127.0.0.1 literal, no trailing slash).')
+        Wrong = @("One-click sign-in uses Spotify's public", 'desktop Client ID. Add your own ID for', 'full in-app playback.')
+    }
+    NoClient = @{
+        Lines = @('Built-in one-click sign-in is off.', 'Paste your own Spotify Client ID above,', 'Save, then Connect.')
+        Wrong = @("One-click sign-in uses Spotify's public", 'desktop Client ID. Add your own ID for', 'full in-app playback.')
+    }
+    Connecting = @{
+        Lines = @('Waiting for Spotify sign-in in your browser...', 'Finish in the opened tab; the card updates', 'when you return.')
+        Wrong = @("One-click sign-in uses Spotify's public", 'desktop Client ID. Add your own ID for', 'full in-app playback.')
+    }
+    Connected = @{
+        Lines = @('Signed in as Stub Listener. Plays through the in-app', 'Spotify SDK when Premium; free accounts', 'get 30-second previews.')
+        Wrong = @("One-click sign-in uses Spotify's public", 'desktop Client ID. Add your own ID for', 'full in-app playback.')
+    }
+    LimitedBuiltIn = @{
+        Lines = @('Spotify limited the built-in Client ID for', 'in-app playback. Paste your own Client ID', 'to use the Web Playback SDK; embed still plays.')
+        Wrong = @('Spotify is rate-limiting this Client ID.', 'Wait a moment or use your own Client ID;', 'embed previews still play.')
+    }
+    LimitedCustom = @{
+        Lines = @('Spotify is rate-limiting this Client ID.', 'Wait a moment or use your own Client ID;', 'embed previews still play.')
+        Wrong = @('Spotify limited the built-in Client ID for', 'in-app playback. Paste your own Client ID', 'to use the Web Playback SDK; embed still plays.')
+    }
+}
+
+function Assert-HelpCopy {
+    param([string]$Shot, [double]$HelpY, [string]$Kind, [string]$Label)
+    $spec = $script:HelpCopySpecs[$Kind]
+    $hy = [int][Math]::Round($HelpY)
+    $offsets = @(@(0, 12), @(13, 26), @(26, 38))
+    for ($i = 0; $i -lt 3; $i++) {
+        $m = Get-TextTemplateMatch -ShotPath $Shot -Text $spec.Lines[$i] -Wrong $spec.Wrong[$i] -X0 36 -Y0 ($hy + $offsets[$i][0]) -X1 310 -Y1 ($hy + $offsets[$i][1]) -Px 9.2 -Threshold 60
+        $ok = ($null -ne $m) -and ($m.ExpectedIou -ge 0.42) -and ($m.ExpectedIou -gt ($m.WrongIou + 0.06))
+        $detail = if ($null -eq $m) { 'template null' } else { "exp=$('{0:F3}' -f $m.ExpectedIou) wrong=$('{0:F3}' -f $m.WrongIou) ink=$($m.InkWidth)x$($m.InkHeight)" }
+        Assert-True $ok "$Label help L$($i + 1) ($Kind)" $detail
+    }
+}
+
+function Assert-ToggleCopy {
+    param([string]$Shot, [double]$ToggleY, [string]$Expected, [string]$Wrong, [string]$Label)
+    $ty = [int][Math]::Round($ToggleY)
+    $m = Get-TextTemplateMatch -ShotPath $Shot -Text $Expected -Wrong $Wrong -X0 36 -Y0 $ty -X1 310 -Y1 ($ty + 15) -Px 9.2 -Bold -Threshold 60
+    $ok = ($null -ne $m) -and ($m.ExpectedIou -ge 0.50) -and ($m.ExpectedIou -gt ($m.WrongIou + 0.08))
+    $detail = if ($null -eq $m) { 'template null' } else { "exp=$('{0:F3}' -f $m.ExpectedIou) wrong=$('{0:F3}' -f $m.WrongIou) ink=$($m.InkWidth)x$($m.InkHeight)" }
+    Assert-True $ok "$Label toggle copy '$Expected'" $detail
+}
+
+function Assert-ToggleAbsent {
+    param([string]$Shot, [double]$ToggleY, [string]$Label)
+    $ty = [int][Math]::Round($ToggleY)
+    $m = Get-TextTemplateMatch -ShotPath $Shot -Text 'Use your own Client ID' -Wrong 'Hide Client ID' -X0 36 -Y0 $ty -X1 310 -Y1 ($ty + 15) -Px 9.2 -Bold -Threshold 60
+    $ink = if ($null -eq $m) { -1 } else { $m.InkWidth }
+    Assert-True ($null -ne $m -and $m.InkWidth -le 4) "$Label toggle is hidden (no link ink)" "inkWidth=$ink"
+}
+
+function Assert-StatusCopy {
+    param([string]$Shot, [double]$StatusY, [string]$Expected, [string]$Wrong, [bool]$Amber, [string]$Label)
+    $sy = [int][Math]::Round($StatusY)
+    $m = Get-TextTemplateMatch -ShotPath $Shot -Text $Expected -Wrong $Wrong -X0 32 -Y0 ($sy + 1) -X1 312 -Y1 ($sy + 14) -Px 9.6 -Threshold 60
+    $ok = ($null -ne $m) -and ($m.ExpectedIou -ge 0.50) -and ($m.ExpectedIou -gt ($m.WrongIou + 0.06))
+    $detail = if ($null -eq $m) { 'template null' } else { "exp=$('{0:F3}' -f $m.ExpectedIou) wrong=$('{0:F3}' -f $m.WrongIou) ink=$($m.InkWidth)x$($m.InkHeight)" }
+    Assert-True $ok "$Label status copy '$Expected'" $detail
+    $amberCount = Get-ShotColorCount $Shot 32 ($sy + 1) 312 ($sy + 16) 0xFF 0xC9 0x6E 45
+    if ($Amber) {
+        Assert-True ($amberCount -gt 4) "$Label status line is amber (error)" "amber=$amberCount"
+    } else {
+        Assert-True ($amberCount -le 2) "$Label status line is not amber" "amber=$amberCount"
+    }
+}
+
+function Submit-ClientId {
+    param([object]$Proc, [object]$Lay, [string]$Text, [string]$How = 'enter')
+    $edit = [IntPtr]::Zero
+    for ($try = 0; $try -lt 3; $try++) {
+        [SClick]::ForceForeground($Proc.Main) | Out-Null
+        Click-At $Proc.Shell ([int][Math]::Round($Lay.ClientFieldCx)) ([int][Math]::Round($Lay.ClientFieldCy))
+        Start-Sleep -Milliseconds 240
+        $edit = Find-VisibleEditAt $Proc.Shell $Lay.ClientFieldCx $Lay.ClientFieldCy
+        if ($edit -ne [IntPtr]::Zero -and ([SClick]::FocusOf($Proc.Main) -eq $edit)) { break }
+    }
+    if ($edit -eq [IntPtr]::Zero) { return [IntPtr]::Zero }
+    [SClick]::SetEditText($edit, $Text)
+    Start-Sleep -Milliseconds 100
+    if ($How -eq 'save') {
+        Click-At $Proc.Shell ([int][Math]::Round($Lay.ClientSaveCx)) ([int][Math]::Round($Lay.ClientSaveCy))
+    } else {
+        [SClick]::KeyDownUp($edit, 0x0D)
+    }
+    return $edit
+}
+
+function Get-TokenLength {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return 0 }
+    try { return [int](Get-Item -LiteralPath $Path).Length } catch { return 0 }
+}
 # ---------------------------------------------------------------------------
-# scenario: music-account (Spotify account card + in-app Client ID flow,
-# addendum §3.3 P1-P10; offline via SUSPICION_MUSIC_HOST=off + auth stub)
+# scenario: music-account (Spotify account card §C1/C5/C7 rev2, offline via
+# SUSPICION_MUSIC_HOST=off + SUSPICION_SPOTIFY_AUTH_STUB; Client ID env explicit)
 # ---------------------------------------------------------------------------
 function Invoke-MusicAccount {
     Write-Host '--- scenario: music-account ---'
@@ -3107,394 +3466,1049 @@ function Invoke-MusicAccount {
     $tokenFile = Join-Path $Store 'music\spotify-token.dat'
     $goodClientId = '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d'
     $secondClientId = '2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e'
+    $builtInId = '65b708073fc0480ea92a077233ca87bd'
+    $em = [string][char]0x2014
+    $mid = [string][char]0xB7
+    $ell = [string][char]0x2026
 
-    # ---- P1: fresh local launch, open box, select Spotify; card always drawn ----
+    $actConnect = 'Connect Spotify'
+    $actConnecting = 'Connecting...'
+    $actConnected = "Connected $mid Stub Listener  $em  Disconnect"
+    $actLimited = "Limited  $em  Disconnect"
+    $togOwn = 'Use your own Client ID'
+    $togBuiltIn = 'Use built-in one-click ID'
+    $togHide = 'Hide Client ID'
+    $errRuntime = 'Online sources need the Microsoft Edge WebView2 Runtime.'
+    $errDisconnected = 'Disconnected from Spotify.'
+    $errConnected = 'Connected as Stub Listener.'
+    $errWaiting = 'Waiting for Spotify sign-in in your browser...'
+    $errSaved = "Client ID saved $em press Connect Spotify."
+    $errClearedBuiltIn = "Client ID cleared $em using built-in one-click sign-in."
+    $errClearedOff = "Client ID cleared $em paste a Client ID to connect."
+    $errInvalidId = 'Client ID should be 1-64 letters or digits.'
+    $errCancelled = 'Spotify sign-in was cancelled.'
+    $errNetwork = "Can't reach Spotify $em check your connection."
+    $errTimeoutFit = "Spotify sign-in timed out $em if Spotify showed an error pag$ell"
+    $errInvalidClient = "Spotify rejected the Client ID $em use your own Client ID."
+    $errLimitedBuiltInFit = "Spotify limited the built-in Client ID $em paste your own Clien$ell"
+    $errRateLimitedFit = "Spotify is rate-limiting this Client ID $em wait a moment or p$ell"
+
+    # =======================================================================
+    # A: fresh store, env empty, premium stub, local start
+    # =======================================================================
     Reset-Store -Root $Store -LastPage 'home' -Static
     $proc = $null
     try {
-        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_MUSIC_HOST = 'off'; SUSPICION_SPOTIFY_AUTH_STUB = 'premium' }
-        if ($null -eq $proc) { Fail 'music-account: launcher starts (host off, premium stub)' 'no main window within 20s'; return }
-        Pass 'music-account: launcher starts (host off, premium stub)'
-        Assert-True ($proc.ClientW -eq 1360 -and $proc.ClientH -eq 880) 'music-account: shell client is 1360x880' "client=$($proc.ClientW)x$($proc.ClientH)"
-        Assert-True ($proc.Dpi -eq 96) 'music-account: display DPI is 96 (100%)' "dpi=$($proc.Dpi)"
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId '')
+        if ($null -eq $proc) { Fail 'music-account: A launcher starts (env empty, premium stub)' 'no main window within 20s'; return }
+        Pass 'music-account: A launcher starts (env empty, premium stub)'
+        Assert-True ($proc.ClientW -eq 1360 -and $proc.ClientH -eq 880) 'music-account: A shell client is 1360x880' "client=$($proc.ClientW)x$($proc.ClientH)"
+        Assert-True ($proc.Dpi -eq 96) 'music-account: A display DPI is 96 (100%)' "dpi=$($proc.Dpi)"
         Start-Sleep -Milliseconds 550
 
-        Click-At $proc.Shell 114 734
-        Start-Sleep -Milliseconds 600
-        $shotLocalOpen = Save-Shot $proc.Main 'music-account-00-open-local.png'
-        $layLocal = Get-MusicLayout
-        Click-At $proc.Shell ([int][Math]::Round($layLocal.ChipSpotifyX)) ([int][Math]::Round($layLocal.ChipSpotifyY))
-        $spOk = Wait-JsonField -Path $jsonPath -Field 'MusicSource' -Expected 'spotify' -TimeoutMs 3000
-        Assert-True $spOk 'music-account: clicking the Spotify chip persists MusicSource=spotify' ("MusicSource=$((Read-JsonRetry $jsonPath).MusicSource)")
-        Start-Sleep -Milliseconds 500
-        Assert-True ((-not (Test-Path -LiteralPath $webviewDir)) -and (-not (Test-Path -LiteralPath $webDir)) -and (-not (Test-WebView2Child $proc.Pid))) 'music-account: SUSPICION_MUSIC_HOST=off creates no music\webview2/web and spawns no msedgewebview2' ("webview2=$(Test-Path $webviewDir) web=$(Test-Path $webDir) children=" + ((Get-ChildProcessNames $proc.Pid) -join ','))
+        $lay = Open-SpotifyBox -Proc $proc
+        $spOk = Wait-JsonCustom $jsonPath { param($j) [string]$j.MusicSource -eq 'spotify' } 3000
+        Assert-True $spOk 'music-account: A clicking the Spotify chip persists MusicSource=spotify' ("MusicSource=$((Read-JsonRetry $jsonPath).MusicSource)")
+        Assert-True ((-not (Test-Path -LiteralPath $webviewDir)) -and (-not (Test-Path -LiteralPath $webDir)) -and (-not (Test-WebView2Child $proc.Pid))) 'music-account: A host off creates no webview2/web and spawns no msedgewebview2' ("webview2=$(Test-Path $webviewDir) web=$(Test-Path $webDir) children=" + ((Get-ChildProcessNames $proc.Pid) -join ','))
+        $lay = Get-MusicLayout -Online -Spotify -HasStatus
+        $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+        Assert-True ($ec -eq 1) 'music-account: A collapsed fresh Spotify shows only the URL TextBox (no Client ID box)' "visibleEdits=$ec info=" + [SClick]::EditInfo($proc.Shell)
+        $idAt = Find-VisibleEditAt $proc.Shell $lay.ClientFieldCx $lay.ClientFieldCy
+        Assert-True ($idAt -eq [IntPtr]::Zero) 'music-account: A no Client ID edit hit/box on the default collapsed card' "field=($($lay.ClientFieldCx),$($lay.ClientFieldCy)) edits=" + [SClick]::EditInfo($proc.Shell)
+        $shot = Save-Shot $proc.Main 'music-account-01-fresh-collapsed.png'
+        Assert-CardGeometry $shot.Path $lay.CardY 130 'music-account: A fresh'
+        Assert-PillCopy $shot.Path $lay.CardY 'READY' 'music-account: A fresh'
+        Assert-ActionPrimary $shot.Path $lay.CardY $actConnect $actConnecting $true 'music-account: A fresh'
+        Assert-HelpCopy $shot.Path $lay.HelpY 'BuiltIn' 'music-account: A fresh'
+        Assert-ToggleCopy $shot.Path $lay.ToggleLinkY $togOwn $togBuiltIn 'music-account: A fresh'
+        Assert-StatusCopy $shot.Path $lay.StatusY $errRuntime $errDisconnected $true 'music-account: A fresh'
 
-        $layS2 = Get-MusicLayout -Online -Spotify -HasStatus
-        $editCount = @([SClick]::ChildEdits($proc.Shell, $true)).Count
-        Assert-True ($editCount -eq 2) 'music-account: Spotify with no Client ID shows URL + Client ID TextBoxes' ("visibleEdits=$editCount info=" + [SClick]::EditInfo($proc.Shell))
-        $idEdit = Find-VisibleEditAt $proc.Shell $layS2.ClientFieldCx $layS2.ClientFieldCy
-        Assert-True ($idEdit -ne [IntPtr]::Zero) 'music-account: Client ID TextBox is found at the account card field centre' ("at=($($layS2.ClientFieldCx),$($layS2.ClientFieldCy)) edits=" + [SClick]::EditInfo($proc.Shell))
-        $idText = if ($idEdit -ne [IntPtr]::Zero) { [SClick]::EditText($idEdit) } else { '<none>' }
-        Assert-True ($idText -eq '') 'music-account: Client ID TextBox starts empty with no saved Client ID' ("text='$idText'")
-
-        # Disabled Connect row is drawn but inert.
-        Click-At $proc.Shell ([int][Math]::Round($layS2.AccountActionCx)) ([int][Math]::Round($layS2.AccountActionCy))
-        Start-Sleep -Milliseconds 550
-        $j1 = Read-JsonRetry $jsonPath
-        $noClientSaved = ($null -ne $j1) -and ([string]$j1.SpotifyClientId -eq '') -and ([string]$j1.SpotifyDisplayName -eq '') -and (-not [bool]$j1.SpotifyPremium)
-        Assert-True $noClientSaved 'music-account: clicking disabled Connect Spotify with no Client ID is inert' ("clientId='$($j1.SpotifyClientId)' name='$($j1.SpotifyDisplayName)' premium=$($j1.SpotifyPremium)")
-        Assert-True (-not (Test-Path -LiteralPath $tokenFile)) 'music-account: no token file is written by the disabled Connect row' 'spotify-token.dat exists'
-        Assert-True (Test-Alive $proc) 'music-account: launcher alive after P1'
-
-        $shotCard = Save-Shot $proc.Main 'music-account-01-card.png'
-        $cardX0 = [int][Math]::Round($layS2.CardX)
-        $cardY0 = [int][Math]::Round($layS2.CardY)
-        $cardX1 = [int][Math]::Round($layS2.CardX + $layS2.CardW)
-        $cardY1 = [int][Math]::Round($layS2.CardY + $layS2.CardH)
-        $cardDiff = Get-ShotRectDiffCount $shotLocalOpen.Path $shotCard.Path $cardX0 $cardY0 $cardX1 $cardY1
-        Assert-True ($cardDiff -gt 200) 'music-account: selecting Spotify draws the account card in the box' "rect=($cardX0,$cardY0,$cardX1,$cardY1) diff=$cardDiff"
-        $pillX0 = 210; $pillX1 = 306; $pillY0 = $cardY0 + 6; $pillY1 = $cardY0 + 22
-        $amberNoClient = Get-ShotColorCount $shotCard.Path $pillX0 $pillY0 $pillX1 $pillY1 0xFF 0xC9 0x6E 45
-        $greenNoClient = Get-ShotColorCount $shotCard.Path $pillX0 $pillY0 $pillX1 $pillY1 0x4C 0xF0 0xAE 45
-        Assert-True (($amberNoClient -gt 4) -and ($greenNoClient -eq 0)) 'music-account: account pill shows NO CLIENT ID in amber (no green)' "amber=$amberNoClient green=$greenNoClient"
-
-        # ---- P2: invalid Client ID rejected, text kept, Escape restores ----
+        # Clicking the (absent) Client ID field spot is inert.
         [SClick]::ForceForeground($proc.Main) | Out-Null
-        Click-At $proc.Shell ([int][Math]::Round($layS2.ClientFieldCx)) ([int][Math]::Round($layS2.ClientFieldCy))
-        Start-Sleep -Milliseconds 250
-        $idEdit = Find-VisibleEditAt $proc.Shell $layS2.ClientFieldCx $layS2.ClientFieldCy
-        Assert-True ($idEdit -ne [IntPtr]::Zero) 'music-account: Client ID field focuses the real child TextBox' ("edits=" + [SClick]::EditInfo($proc.Shell))
-        if ($idEdit -ne [IntPtr]::Zero) {
-            Write-Host "  DBG after-click focus=$([SClick]::FocusOf($proc.Main)) edit=$idEdit fg=$([SClick]::GetForegroundWindow()) main=$($proc.Main)"
-            [SClick]::SetEditText($idEdit, 'bad id!')
-            Start-Sleep -Milliseconds 90
-            Write-Host "  DBG before-enter focus=$([SClick]::FocusOf($proc.Main)) edit=$idEdit fg=$([SClick]::GetForegroundWindow())"
-            [SClick]::KeyDownUp($idEdit, 0x0D)
-            Start-Sleep -Milliseconds 480
-            Write-Host "  DBG after-enter focus=$([SClick]::FocusOf($proc.Main)) edit=$idEdit fg=$([SClick]::GetForegroundWindow())"
-            $jBad = Read-JsonRetry $jsonPath
-            Assert-True ([string]$jBad.SpotifyClientId -eq '') "music-account: invalid Client ID 'bad id!' is rejected without saving" ("SpotifyClientId='$($jBad.SpotifyClientId)'")
-            $keptText = [SClick]::EditText($idEdit)
-            Assert-True ($keptText -eq 'bad id!') 'music-account: invalid Client ID text stays in the field for correction' ("text='$keptText'")
-            $shotBadId = Save-Shot $proc.Main 'music-account-02-bad-id.png'
-            $statusAmberBad = Get-ShotColorCount $shotBadId.Path 32 ([int][Math]::Round($layS2.StatusY)) 312 ([int][Math]::Round($layS2.StatusY + 18)) 0xFF 0xC9 0x6E 45
-            Assert-True ($statusAmberBad -gt 4) 'music-account: rejected Client ID shows an amber error status line' "amber=$statusAmberBad statusY=$($layS2.StatusY)"
-            Assert-True (Test-Alive $proc) 'music-account: launcher alive after invalid Client ID'
-
-            Write-Host "  DBG before-escape-edit focus=$([SClick]::FocusOf($proc.Main)) edit=$idEdit fg=$([SClick]::GetForegroundWindow())"
-            [SClick]::SetEditText($idEdit, 'junk')
-            Start-Sleep -Milliseconds 90
-            Write-Host "  DBG before-escape focus=$([SClick]::FocusOf($proc.Main)) edit=$idEdit"
-            [SClick]::KeyDownUp($idEdit, 0x1B)
-            Start-Sleep -Milliseconds 320
-            Write-Host "  DBG after-escape focus=$([SClick]::FocusOf($proc.Main)) edit=$idEdit"
-            $stillEdits = @([SClick]::ChildEdits($proc.Shell, $true)).Count
-            Assert-True ($stillEdits -eq 2) 'music-account: Escape in the Client ID field keeps the box open with both edits' ("visibleEdits=$stillEdits")
-            $restoredId = [SClick]::EditText($idEdit)
-            Assert-True ($restoredId -eq '') 'music-account: Escape restores the persisted (empty) Client ID text' ("text='$restoredId'")
-        }
-
-        # ---- P3: Save via Enter; Save button click keeps freshly typed text ----
-        $layS2 = Get-MusicLayout -Online -Spotify -HasStatus
-        [SClick]::ForceForeground($proc.Main) | Out-Null
-        Click-At $proc.Shell 134 ([int][Math]::Round($layS2.ClientFieldCy))
-        Start-Sleep -Milliseconds 220
-        $idEdit = Find-VisibleEditAt $proc.Shell 134 $layS2.ClientFieldCy
-        if ($idEdit -ne [IntPtr]::Zero) {
-            [SClick]::SetEditText($idEdit, $goodClientId)
-            Start-Sleep -Milliseconds 90
-            [SClick]::KeyDownUp($idEdit, 0x0D)
-            $goodOk = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq $goodClientId } 3000
-            Assert-True $goodOk 'music-account: Enter saves a valid Client ID to launcher.json' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
-            Start-Sleep -Milliseconds 250
-            $layAfterSave = Get-MusicLayout -Online -Spotify -HasStatus
-            $editsAfterSave = @([SClick]::ChildEdits($proc.Shell, $true)).Count
-            Assert-True ($editsAfterSave -eq 2) 'music-account: after saving Client ID the box keeps both TextBoxes' "visibleEdits=$editsAfterSave"
-
-            [SClick]::ForceForeground($proc.Main) | Out-Null
-            Click-At $proc.Shell 134 ([int][Math]::Round($layAfterSave.ClientFieldCy))
-            Start-Sleep -Milliseconds 200
-            $idEdit2 = Find-VisibleEditAt $proc.Shell 134 $layAfterSave.ClientFieldCy
-            Assert-True ($idEdit2 -ne [IntPtr]::Zero) 'music-account: Client ID field re-focuses after save' ("edits=" + [SClick]::EditInfo($proc.Shell))
-            if ($idEdit2 -ne [IntPtr]::Zero) {
-                [SClick]::SetEditText($idEdit2, $secondClientId)
-                Start-Sleep -Milliseconds 90
-                # Click Save without pressing Enter: typed text must survive the mouse-down repaint.
-                Click-At $proc.Shell 272 ([int][Math]::Round($layAfterSave.ClientSaveCy))
-                $secondOk = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq $secondClientId } 3000
-                Assert-True $secondOk 'music-account: clicking Save persists freshly typed Client ID (no reseed-on-paint loss)' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)' expected='$secondClientId'")
-            }
-            # Back to the good Client ID via Enter.
-            [SClick]::ForceForeground($proc.Main) | Out-Null
-            Click-At $proc.Shell 134 ([int][Math]::Round($layAfterSave.ClientFieldCy))
-            Start-Sleep -Milliseconds 200
-            $idEdit3 = Find-VisibleEditAt $proc.Shell 134 $layAfterSave.ClientFieldCy
-            if ($idEdit3 -ne [IntPtr]::Zero) {
-                [SClick]::SetEditText($idEdit3, $goodClientId)
-                Start-Sleep -Milliseconds 90
-                [SClick]::KeyDownUp($idEdit3, 0x0D)
-                $goodAgain = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq $goodClientId } 3000
-                Assert-True $goodAgain 'music-account: Enter path saves the good Client ID again' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
-            }
-        } else {
-            Fail 'music-account: Client ID field for P3' 'edit not found'
-        }
-
-        # ---- P4: premium stub Connect; connected state; Disconnect ----
-        $layS2 = Get-MusicLayout -Online -Spotify -HasStatus
-        Click-At $proc.Shell 172 ([int][Math]::Round($layS2.AccountActionCy))
-        $premOk = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq 'Stub Listener') -and ([bool]$j.SpotifyPremium) } 4000
-        Assert-True $premOk 'music-account: premium stub Connect saves Stub Listener + SpotifyPremium=true' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium)")
-        Start-Sleep -Milliseconds 280
-        $tokenLen = if (Test-Path -LiteralPath $tokenFile) { (Get-Item -LiteralPath $tokenFile).Length } else { -1 }
-        Assert-True ($tokenLen -gt 0) 'music-account: premium stub Connect writes the DPAPI token file' "len=$tokenLen"
-        $shotConn = Save-Shot $proc.Main 'music-account-03-connected.png'
-        $pillY0 = [int][Math]::Round($layS2.CardY + 6); $pillY1 = [int][Math]::Round($layS2.CardY + 22)
-        $greenConn = Get-ShotColorCount $shotConn.Path $pillX0 $pillY0 $pillX1 $pillY1 0x4C 0xF0 0xAE 45
-        Assert-True ($greenConn -gt 4) 'music-account: connected account pill is green' "green=$greenConn"
-        $amberConnStatus = Get-ShotColorCount $shotConn.Path 32 ([int][Math]::Round($layS2.StatusY)) 312 ([int][Math]::Round($layS2.StatusY + 18)) 0xFF 0xC9 0x6E 45
-        Assert-True ($amberConnStatus -eq 0) 'music-account: connected success status is not amber' "amber=$amberConnStatus statusY=$($layS2.StatusY)"
-        Assert-True (Test-Alive $proc) 'music-account: launcher alive after premium stub Connect'
-
-        Click-At $proc.Shell 172 ([int][Math]::Round($layS2.AccountActionCy))
-        $discOk = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyClientId -eq $goodClientId) -and ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium) } 4000
-        Assert-True $discOk 'music-account: Disconnect clears display name/premium and keeps the Client ID' ("clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)' name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium)")
-        $tokenGone = Wait-FileGone $tokenFile 2500
-        Assert-True $tokenGone 'music-account: Disconnect removes the token file' 'spotify-token.dat still exists'
+        Click-At $proc.Shell ([int][Math]::Round($lay.ClientFieldCx)) ([int][Math]::Round($lay.ClientFieldCy))
         Start-Sleep -Milliseconds 300
-        $shotDisc = Save-Shot $proc.Main 'music-account-03-disconnected.png'
-        $greenDisc = Get-ShotColorCount $shotDisc.Path $pillX0 $pillY0 $pillX1 $pillY1 0x4C 0xF0 0xAE 45
-        $cyanDisc = Get-ShotColorCount $shotDisc.Path $pillX0 $pillY0 $pillX1 $pillY1 0x3F 0xE7 0xFF 45
-        Assert-True (($cyanDisc -gt 4) -and ($greenDisc -eq 0)) 'music-account: disconnected account pill is cyan READY (no green)' "cyan=$cyanDisc green=$greenDisc"
-    } catch {
-        Fail 'music-account: P1-P4 unexpected exception' $_.Exception.Message
-    } finally {
-        Stop-Launcher $proc
-    }
+        $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+        Assert-True ($ec -eq 1) 'music-account: A clicking the collapsed field spot stays collapsed (1 edit)' "visibleEdits=$ec"
+        $idAt = Find-VisibleEditAt $proc.Shell $lay.ClientFieldCx $lay.ClientFieldCy
+        Assert-True ($idAt -eq [IntPtr]::Zero) 'music-account: A clicking the collapsed field spot opens no Client ID edit' "edits=" + [SClick]::EditInfo($proc.Shell)
 
-    # ---- P5a: free stub Connect on relaunch; connected state survives; Disconnect keeps Client ID ----
-    $proc = $null
-    try {
-        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_MUSIC_HOST = 'off'; SUSPICION_SPOTIFY_AUTH_STUB = 'free' }
-        if ($null -eq $proc) { Fail 'music-account: launcher relaunches with free stub' 'no main window within 20s' }
-        else {
-            Start-Sleep -Milliseconds 800
-            Click-At $proc.Shell 114 734
-            Start-Sleep -Milliseconds 800
-            $layS2 = Get-MusicLayout -Online -Spotify -HasStatus
-            Click-At $proc.Shell 172 ([int][Math]::Round($layS2.AccountActionCy))
-            $freeOk = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq 'Stub Listener') -and (-not [bool]$j.SpotifyPremium) } 4000
-            Assert-True $freeOk 'music-account: free stub Connect saves Stub Listener with SpotifyPremium=false' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium)")
-            Start-Sleep -Milliseconds 280
-            $freeTokenLen = if (Test-Path -LiteralPath $tokenFile) { (Get-Item -LiteralPath $tokenFile).Length } else { -1 }
-            Assert-True ($freeTokenLen -gt 0) 'music-account: free stub Connect writes the token file' "len=$freeTokenLen"
-            $shotFree = Save-Shot $proc.Main 'music-account-04-free-connected.png'
-            $pillY0 = [int][Math]::Round($layS2.CardY + 6); $pillY1 = [int][Math]::Round($layS2.CardY + 22)
-            $greenFree = Get-ShotColorCount $shotFree.Path 210 $pillY0 306 $pillY1 0x4C 0xF0 0xAE 45
-            Assert-True ($greenFree -gt 4) 'music-account: free stub connected pill is green' "green=$greenFree"
-        }
-    } catch {
-        Fail 'music-account: P5 free stub unexpected exception' $_.Exception.Message
-    } finally {
-        Stop-Launcher $proc
-    }
+        # Toggle expands to 166: Client ID field + Save + Hide Client ID.
+        Click-At $proc.Shell ([int][Math]::Round($lay.ToggleCenterX)) ([int][Math]::Round($lay.ToggleCenterY))
+        Start-Sleep -Milliseconds 450
+        $layE = Get-MusicLayout -Online -Spotify -HasStatus -SpotifyExpanded
+        $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+        Assert-True ($ec -eq 2) 'music-account: A toggle expands the card and shows URL + Client ID TextBoxes' "visibleEdits=$ec info=" + [SClick]::EditInfo($proc.Shell)
+        $idEdit = Find-VisibleEditAt $proc.Shell $layE.ClientFieldCx $layE.ClientFieldCy
+        Assert-True ($idEdit -ne [IntPtr]::Zero) 'music-account: A Client ID TextBox is at the expanded field centre' "at=($($layE.ClientFieldCx),$($layE.ClientFieldCy)) edits=" + [SClick]::EditInfo($proc.Shell)
+        $idText = if ($idEdit -ne [IntPtr]::Zero) { [SClick]::EditText($idEdit) } else { '<none>' }
+        Assert-True ($idText -eq '') 'music-account: A expanded Client ID field starts empty with no saved custom ID' "text='$idText'"
+        $shotE = Save-Shot $proc.Main 'music-account-02-fresh-expanded.png'
+        Assert-CardGeometry $shotE.Path $layE.CardY 166 'music-account: A expanded built-in'
+        Assert-ToggleCopy $shotE.Path $layE.ToggleLinkY $togHide $togOwn 'music-account: A expanded built-in'
+        Assert-HelpCopy $shotE.Path $layE.HelpY 'BuiltIn' 'music-account: A expanded built-in'
+        Assert-PillCopy $shotE.Path $layE.CardY 'READY' 'music-account: A expanded built-in'
 
-    # ---- P5b: relaunch connected (denied stub env); token survives; Disconnect clears ----
-    $proc = $null
-    try {
-        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_MUSIC_HOST = 'off'; SUSPICION_SPOTIFY_AUTH_STUB = 'denied' }
-        if ($null -eq $proc) { Fail 'music-account: launcher relaunches connected with denied stub' 'no main window within 20s' }
-        else {
-            Start-Sleep -Milliseconds 800
-            Assert-True (Test-Path -LiteralPath $tokenFile) 'music-account: launching a connected account keeps the valid token file' 'token cleared at startup'
-            Click-At $proc.Shell 114 734
-            Start-Sleep -Milliseconds 800
-            Assert-True (Test-Path -LiteralPath $tokenFile) 'music-account: opening the box on a connected account keeps the token' 'token cleared when opening box'
-            $layS2 = Get-MusicLayout -Online -Spotify -HasStatus
-            Click-At $proc.Shell 172 ([int][Math]::Round($layS2.AccountActionCy))
-            $disc2 = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyClientId -eq $goodClientId) -and ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium) } 4000
-            Assert-True $disc2 'music-account: Disconnect on relaunch clears name/premium and keeps the Client ID' ("clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)' name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium)")
-            Assert-True (Wait-FileGone $tokenFile 2500) 'music-account: Disconnect on relaunch removes the token file' 'token file still exists'
-            Assert-True (Test-Alive $proc) 'music-account: launcher alive after P5b'
-        }
-    } catch {
-        Fail 'music-account: P5b unexpected exception' $_.Exception.Message
-    } finally {
-        Stop-Launcher $proc
-    }
-
-    # ---- P6: denied stub failure is an error, no token, card stays READY ----
-    Reset-Store -Root $Store -LastPage 'home' -Static
-    Set-LauncherJson -StoreRoot $Store -Values @{ SpotifyClientId = $goodClientId; MusicSource = 'spotify' }
-    $proc = $null
-    try {
-        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_MUSIC_HOST = 'off'; SUSPICION_SPOTIFY_AUTH_STUB = 'denied' }
-        if ($null -eq $proc) { Fail 'music-account: launcher starts for denied stub (P6)' 'no main window within 20s' }
-        else {
-            Start-Sleep -Milliseconds 500
-            Click-At $proc.Shell 114 734
-            Start-Sleep -Milliseconds 800
-            $layS2 = Get-MusicLayout -Online -Spotify -HasStatus
-            $seededEdit = Find-VisibleEditAt $proc.Shell $layS2.ClientFieldCx $layS2.ClientFieldCy
-            Assert-True ($seededEdit -ne [IntPtr]::Zero) 'music-account: saved Client ID appears in the account card field' ("edits=" + [SClick]::EditInfo($proc.Shell))
-            if ($seededEdit -ne [IntPtr]::Zero) {
-                $seededText = [SClick]::EditText($seededEdit)
-                Assert-True ($seededText -eq $goodClientId) 'music-account: saved Client ID text round-trips into the field' ("text='$seededText'")
+        # Invalid ID is rejected; text stays; Escape restores persisted empty text.
+        $null = Submit-ClientId -Proc $proc -Lay $layE -Text 'bad id!' -How enter
+        Start-Sleep -Milliseconds 480
+        $jBad = Read-JsonRetry $jsonPath
+        Assert-True ([string]$jBad.SpotifyClientId -eq '') "music-account: A invalid Client ID 'bad id!' is rejected without saving" ("SpotifyClientId='$($jBad.SpotifyClientId)'")
+        $idEdit = Find-VisibleEditAt $proc.Shell $layE.ClientFieldCx $layE.ClientFieldCy
+        $kept = if ($idEdit -ne [IntPtr]::Zero) { [SClick]::EditText($idEdit) } else { '<none>' }
+        Assert-True ($kept -eq 'bad id!') 'music-account: A invalid Client ID text stays in the field for correction' "text='$kept'"
+        $shotBad = Save-Shot $proc.Main 'music-account-03-invalid-status.png'
+        Assert-StatusCopy $shotBad.Path $layE.StatusY $errInvalidId $errDisconnected $true 'music-account: A invalid ID'
+        Assert-PillCopy $shotBad.Path $layE.CardY 'READY' 'music-account: A invalid ID'
+        Assert-ActionPrimary $shotBad.Path $layE.CardY $actConnect $actConnecting $true 'music-account: A invalid ID'
+        if ($idEdit -ne [IntPtr]::Zero) {
+            # Re-focus the field right before Escape: another foreground app can steal focus between checks.
+            $escFocused = $false
+            for ($try = 0; $try -lt 3 -and -not $escFocused; $try++) {
+                [SClick]::ForceForeground($proc.Main) | Out-Null
+                Click-At $proc.Shell ([int][Math]::Round($layE.ClientFieldCx)) ([int][Math]::Round($layE.ClientFieldCy))
+                Start-Sleep -Milliseconds 180
+                $idEdit = Find-VisibleEditAt $proc.Shell $layE.ClientFieldCx $layE.ClientFieldCy
+                if ($idEdit -ne [IntPtr]::Zero -and ([SClick]::FocusOf($proc.Main) -eq $idEdit)) { $escFocused = $true }
             }
-            Click-At $proc.Shell 172 ([int][Math]::Round($layS2.AccountActionCy))
-            Start-Sleep -Milliseconds 1000
-            $jDen = Read-JsonRetry $jsonPath
-            $denState = ($null -ne $jDen) -and ([string]$jDen.SpotifyDisplayName -eq '') -and ([string]$jDen.SpotifyClientId -eq $goodClientId) -and (-not (Test-Path -LiteralPath $tokenFile))
-            Assert-True $denState 'music-account: denied stub leaves no token, keeps Client ID, saves no name' ("clientId='$($jDen.SpotifyClientId)' name='$($jDen.SpotifyDisplayName)' token=$(Test-Path $tokenFile)")
-            $shotDen = Save-Shot $proc.Main 'music-account-05-denied.png'
-            $statusAmberDen = Get-ShotColorCount $shotDen.Path 32 ([int][Math]::Round($layS2.StatusY)) 312 ([int][Math]::Round($layS2.StatusY + 18)) 0xFF 0xC9 0x6E 45
-            Assert-True ($statusAmberDen -gt 4) 'music-account: denied stub shows an amber error status line' "amber=$statusAmberDen statusY=$($layS2.StatusY)"
-            $pillY0 = [int][Math]::Round($layS2.CardY + 6); $pillY1 = [int][Math]::Round($layS2.CardY + 22)
-            $cyanDen = Get-ShotColorCount $shotDen.Path 210 $pillY0 306 $pillY1 0x3F 0xE7 0xFF 45
-            $greenDen = Get-ShotColorCount $shotDen.Path 210 $pillY0 306 $pillY1 0x4C 0xF0 0xAE 45
-            Assert-True (($cyanDen -gt 4) -and ($greenDen -eq 0)) 'music-account: denied stub keeps READY cyan pill (no green)' "cyan=$cyanDen green=$greenDen"
-
-            # ---- P7: Clear Client ID disconnects and disables Connect ----
-            Click-At $proc.Shell 134 ([int][Math]::Round($layS2.ClientFieldCy))
-            Start-Sleep -Milliseconds 220
-            $idEdit = Find-VisibleEditAt $proc.Shell 134 $layS2.ClientFieldCy
-            Assert-True ($idEdit -ne [IntPtr]::Zero) 'music-account: Client ID field focuses for clear' ("edits=" + [SClick]::EditInfo($proc.Shell))
-            if ($idEdit -ne [IntPtr]::Zero) {
-                [SClick]::SetEditText($idEdit, '')
+            if ($escFocused) {
+                [SClick]::SetEditText($idEdit, 'draft garbage')
                 Start-Sleep -Milliseconds 90
-                [SClick]::KeyDownUp($idEdit, 0x0D)
-                $clearedOk = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq '' } 3000
-                Assert-True $clearedOk 'music-account: saving an empty Client ID clears SpotifyClientId' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
-                Assert-True (Wait-FileGone $tokenFile 1500) 'music-account: clearing the Client ID removes the token file' 'token file still exists'
-                Start-Sleep -Milliseconds 300
-                $shotClearId = Save-Shot $proc.Main 'music-account-06-no-client.png'
-                $pillY0 = [int][Math]::Round($layS2.CardY + 6); $pillY1 = [int][Math]::Round($layS2.CardY + 22)
-                $amberClear = Get-ShotColorCount $shotClearId.Path 210 $pillY0 306 $pillY1 0xFF 0xC9 0x6E 45
-                $greenClear = Get-ShotColorCount $shotClearId.Path 210 $pillY0 306 $pillY1 0x4C 0xF0 0xAE 45
-                Assert-True (($amberClear -gt 4) -and ($greenClear -eq 0)) 'music-account: cleared Client ID shows amber NO CLIENT ID pill' "amber=$amberClear green=$greenClear"
-                Click-At $proc.Shell 172 ([int][Math]::Round($layS2.AccountActionCy))
-                Start-Sleep -Milliseconds 550
-                $jAfter = Read-JsonRetry $jsonPath
-                $inert = ($null -ne $jAfter) -and ([string]$jAfter.SpotifyClientId -eq '') -and ([string]$jAfter.SpotifyDisplayName -eq '') -and (-not (Test-Path -LiteralPath $tokenFile))
-                Assert-True $inert 'music-account: Connect is inert after the Client ID is cleared' ("clientId='$($jAfter.SpotifyClientId)' name='$($jAfter.SpotifyDisplayName)' token=$(Test-Path $tokenFile)")
+                if ([SClick]::FocusOf($proc.Main) -eq $idEdit) {
+                    [SClick]::KeyDownUp($idEdit, 0x1B)
+                    Start-Sleep -Milliseconds 320
+                }
             }
-            Assert-True (Test-Alive $proc) 'music-account: launcher alive after P6-P7'
         }
+        $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+        Assert-True ($ec -eq 2) 'music-account: A Escape in the Client ID field keeps the box open with both edits' "visibleEdits=$ec"
+        $idEdit = Find-VisibleEditAt $proc.Shell $layE.ClientFieldCx $layE.ClientFieldCy
+        $restored = if ($idEdit -ne [IntPtr]::Zero) { [SClick]::EditText($idEdit) } else { '<none>' }
+        Assert-True ($restored -eq '') 'music-account: A Escape restores the persisted (empty) Client ID text' "text='$restored'"
+
+        # Valid custom saved via Enter: settings custom, expanded, saved copy, token stays absent.
+        $null = Submit-ClientId -Proc $proc -Lay $layE -Text $goodClientId -How enter
+        $saved1 = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq $goodClientId } 3000
+        Assert-True $saved1 'music-account: A Enter saves a valid custom Client ID to launcher.json' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+        Start-Sleep -Milliseconds 380
+        $shotSaved = Save-Shot $proc.Main 'music-account-04-custom-saved.png'
+        Assert-CardGeometry $shotSaved.Path $layE.CardY 166 'music-account: A custom saved'
+        Assert-PillCopy $shotSaved.Path $layE.CardY 'READY' 'music-account: A custom saved'
+        Assert-ActionPrimary $shotSaved.Path $layE.CardY $actConnect $actConnecting $true 'music-account: A custom saved'
+        Assert-HelpCopy $shotSaved.Path $layE.HelpY 'Custom' 'music-account: A custom saved'
+        Assert-ToggleCopy $shotSaved.Path $layE.ToggleLinkY $togBuiltIn $togOwn 'music-account: A custom saved'
+        Assert-StatusCopy $shotSaved.Path $layE.StatusY $errSaved $errDisconnected $false 'music-account: A custom saved'
+        $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+        Assert-True ($ec -eq 2) 'music-account: A saving custom ID keeps both TextBoxes (expanded 166)' "visibleEdits=$ec"
+        $idEdit = Find-VisibleEditAt $proc.Shell $layE.ClientFieldCx $layE.ClientFieldCy
+        $idText = if ($idEdit -ne [IntPtr]::Zero) { [SClick]::EditText($idEdit) } else { '<none>' }
+        Assert-True ($idText -eq $goodClientId) 'music-account: A saved custom ID is shown in the field' "text='$idText'"
+        Assert-True (-not (Test-Path -LiteralPath $tokenFile)) 'music-account: A saving a Client ID writes no token' 'spotify-token.dat exists'
+
+        # Type second ID and click Save (no Enter) -> saved, text survives.
+        $null = Submit-ClientId -Proc $proc -Lay $layE -Text $secondClientId -How save
+        $saved2 = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq $secondClientId } 3000
+        Assert-True $saved2 'music-account: A clicking Save persists freshly typed Client ID (no reseed-on-paint loss)' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)' expected='$secondClientId'")
+        Start-Sleep -Milliseconds 300
+        $idEdit = Find-VisibleEditAt $proc.Shell $layE.ClientFieldCx $layE.ClientFieldCy
+        $idText = if ($idEdit -ne [IntPtr]::Zero) { [SClick]::EditText($idEdit) } else { '<none>' }
+        Assert-True ($idText -eq $secondClientId) 'music-account: A Save button keeps the saved ID in the field' "text='$idText'"
+
+        # Restore good via Enter.
+        $null = Submit-ClientId -Proc $proc -Lay $layE -Text $goodClientId -How enter
+        $goodAgain = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq $goodClientId } 3000
+        Assert-True $goodAgain 'music-account: A Enter path saves the good custom ID again' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+        Start-Sleep -Milliseconds 300
+
+        # Toggle while SettingsCustom expanded -> clears custom, collapses built-in Ready.
+        Click-At $proc.Shell ([int][Math]::Round($layE.ToggleCenterX)) ([int][Math]::Round($layE.ToggleCenterY))
+        $clrOk = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq '' } 3000
+        Assert-True $clrOk 'music-account: A Use built-in one-click ID clears the saved custom ID' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+        Start-Sleep -Milliseconds 420
+        $lay = Get-MusicLayout -Online -Spotify -HasStatus
+        $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+        Assert-True ($ec -eq 1) 'music-account: A cleared built-in card collapses to 1 edit (URL only)' "visibleEdits=$ec info=" + [SClick]::EditInfo($proc.Shell)
+        $idAt = Find-VisibleEditAt $proc.Shell $lay.ClientFieldCx $lay.ClientFieldCy
+        Assert-True ($idAt -eq [IntPtr]::Zero) 'music-account: A collapsed built-in after clear has no Client ID box' "edits=" + [SClick]::EditInfo($proc.Shell)
+        $shotBI = Save-Shot $proc.Main 'music-account-05-back-builtin.png'
+        Assert-CardGeometry $shotBI.Path $lay.CardY 130 'music-account: A back to built-in'
+        Assert-PillCopy $shotBI.Path $lay.CardY 'READY' 'music-account: A back to built-in'
+        Assert-ActionPrimary $shotBI.Path $lay.CardY $actConnect $actConnecting $true 'music-account: A back to built-in'
+        Assert-HelpCopy $shotBI.Path $lay.HelpY 'BuiltIn' 'music-account: A back to built-in'
+        Assert-ToggleCopy $shotBI.Path $lay.ToggleLinkY $togOwn $togBuiltIn 'music-account: A back to built-in'
+        Assert-StatusCopy $shotBI.Path $lay.StatusY $errClearedBuiltIn $errDisconnected $false 'music-account: A back to built-in'
+
+        # Expand built-in again, save custom good, then connect custom while expanded.
+        Click-At $proc.Shell ([int][Math]::Round($lay.ToggleCenterX)) ([int][Math]::Round($lay.ToggleCenterY))
+        Start-Sleep -Milliseconds 420
+        $layE = Get-MusicLayout -Online -Spotify -HasStatus -SpotifyExpanded
+        $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+        Assert-True ($ec -eq 2) 'music-account: A expanding built-in again shows both TextBoxes' "visibleEdits=$ec"
+        $null = Submit-ClientId -Proc $proc -Lay $layE -Text $goodClientId -How enter
+        $good3 = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq $goodClientId } 3000
+        Assert-True $good3 'music-account: A custom good ID saved before connect' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+        Start-Sleep -Milliseconds 360
+
+        # Connect with custom expanded; capture CONNECTING within the 250 ms stub window (retry if missed).
+        $connectingShot = $null
+        for ($try = 1; $try -le 4 -and $null -eq $connectingShot; $try++) {
+            $layNow = Get-MusicLayout -Online -Spotify -HasStatus -SpotifyExpanded
+            Click-At $proc.Shell ([int][Math]::Round($layNow.AccountActionCx)) ([int][Math]::Round($layNow.AccountActionCy))
+            $cand = Save-Shot $proc.Main ("music-account-06-connecting-try{0}.png" -f $try)
+            Start-Sleep -Milliseconds 460
+            $jm = Read-JsonRetry $jsonPath
+            if (($null -ne $jm) -and ([string]$jm.SpotifyDisplayName -eq 'Stub Listener')) {
+                $cm = Get-TextTemplateMatch -ShotPath $cand.Path -Text 'CONNECTING' -Wrong 'CONNECTED' -X0 250 -Y0 ([int][Math]::Round($layNow.CardY) + 10) -X1 304 -Y1 ([int][Math]::Round($layNow.CardY) + 21) -Px 8 -Bold -Threshold 110
+                if (($null -ne $cm) -and ($cm.ExpectedIou -ge 0.34) -and ($cm.ExpectedIou -gt ($cm.WrongIou + 0.05))) {
+                    $connectingShot = $cand
+                } else {
+                    Click-At $proc.Shell ([int][Math]::Round($layNow.AccountActionCx)) ([int][Math]::Round($layNow.AccountActionCy))
+                    $null = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyDisplayName -eq '' } 3000
+                    $null = Wait-FileGone $tokenFile 2000
+                    Start-Sleep -Milliseconds 350
+                }
+            }
+        }
+        if ($null -eq $connectingShot) {
+            Fail 'music-account: A CONNECTING state captured during stub connect' 'no printed shot matched CONNECTING pill in 4 tries'
+        } else {
+            Pass 'music-account: A CONNECTING state captured during stub connect'
+            Assert-CardGeometry $connectingShot.Path $layE.CardY 166 'music-account: A connecting'
+            Assert-PillCopy $connectingShot.Path $layE.CardY 'CONNECTING' 'music-account: A connecting'
+            Assert-ActionPrimary $connectingShot.Path $layE.CardY $actConnecting $actConnect $false 'music-account: A connecting'
+            Assert-HelpCopy $connectingShot.Path $layE.HelpY 'Connecting' 'music-account: A connecting'
+            Assert-StatusCopy $connectingShot.Path $layE.StatusY $errWaiting $errDisconnected $false 'music-account: A connecting'
+        }
+        $connOk = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq 'Stub Listener') -and ([bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq $goodClientId) } 4000
+        Assert-True $connOk 'music-account: A premium stub Connect saves Stub Listener + SpotifyPremium=true + custom ClientId' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium) clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+        $tokLen = Get-TokenLength $tokenFile
+        Assert-True ($tokLen -gt 0) 'music-account: A premium stub Connect writes the DPAPI token file' "len=$tokLen"
+        Start-Sleep -Milliseconds 280
+        $shotConn = Save-Shot $proc.Main 'music-account-07-connected-custom-expanded.png'
+        Assert-CardGeometry $shotConn.Path $layE.CardY 166 'music-account: A connected custom expanded'
+        Assert-PillCopy $shotConn.Path $layE.CardY 'CONNECTED' 'music-account: A connected custom expanded'
+        Assert-ActionCard $shotConn.Path $layE.CardY $actConnected $actLimited 'music-account: A connected custom expanded'
+        Assert-HelpCopy $shotConn.Path $layE.HelpY 'Connected' 'music-account: A connected custom expanded'
+        Assert-StatusCopy $shotConn.Path $layE.StatusY $errConnected $errDisconnected $false 'music-account: A connected custom expanded'
+        Assert-ToggleCopy $shotConn.Path $layE.ToggleLinkY $togBuiltIn $togOwn 'music-account: A connected custom expanded'
+
+        # Saving a different ID while connected clears token + profile, returns to READY.
+        $null = Submit-ClientId -Proc $proc -Lay $layE -Text $secondClientId -How enter
+        $chgOk = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyClientId -eq $secondClientId) -and ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium) } 4000
+        Assert-True $chgOk 'music-account: A saving a new ID while connected clears display name + premium + saves new ID' ("clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)' name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium)")
+        $gone = Wait-FileGone $tokenFile 2500
+        Assert-True $gone 'music-account: A changing the Client ID deletes the saved token' 'spotify-token.dat still exists'
+        Start-Sleep -Milliseconds 350
+        $shotChg = Save-Shot $proc.Main 'music-account-08-changed-while-connected.png'
+        Assert-CardGeometry $shotChg.Path $layE.CardY 166 'music-account: A changed while connected'
+        Assert-PillCopy $shotChg.Path $layE.CardY 'READY' 'music-account: A changed while connected'
+        Assert-ActionPrimary $shotChg.Path $layE.CardY $actConnect $actConnecting $true 'music-account: A changed while connected'
+        Assert-HelpCopy $shotChg.Path $layE.HelpY 'Custom' 'music-account: A changed while connected'
+        Assert-ToggleCopy $shotChg.Path $layE.ToggleLinkY $togBuiltIn $togOwn 'music-account: A changed while connected'
+        Assert-StatusCopy $shotChg.Path $layE.StatusY $errSaved $errDisconnected $false 'music-account: A changed while connected'
+        $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+        Assert-True ($ec -eq 2) 'music-account: A card stays expanded (2 edits) after saving new ID while connected' "visibleEdits=$ec"
+
+        # Restore good, clear to built-in, connect built-in collapsed.
+        $null = Submit-ClientId -Proc $proc -Lay $layE -Text $goodClientId -How enter
+        $restOk = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq $goodClientId } 3000
+        Assert-True $restOk 'music-account: A restoring good custom ID before built-in connect' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+        Start-Sleep -Milliseconds 300
+        $layE = Ensure-MusicBoxOpen -Proc $proc -SeededSpotify -Expanded
+        Click-At $proc.Shell ([int][Math]::Round($layE.ToggleCenterX)) ([int][Math]::Round($layE.ToggleCenterY))
+        $clr2 = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq '' } 3000
+        Assert-True $clr2 'music-account: A Use built-in one-click ID clears custom before built-in connect' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+        Start-Sleep -Milliseconds 420
+        $lay = Get-MusicLayout -Online -Spotify -HasStatus
+        $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+        Assert-True ($ec -eq 1) 'music-account: A cleared built-in collapses to 1 edit before connect' "visibleEdits=$ec"
+        Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+        $biConn = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq 'Stub Listener') -and ([bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq '') } 4000
+        Assert-True $biConn 'music-account: A built-in one-click stub Connect saves Stub Listener + premium and leaves SpotifyClientId empty/null' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium) clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+        $tokLen = Get-TokenLength $tokenFile
+        Assert-True ($tokLen -gt 0) 'music-account: A built-in one-click Connect writes the token file' "len=$tokLen"
+        Start-Sleep -Milliseconds 300
+        $shotBiConn = Save-Shot $proc.Main 'music-account-09-connected-builtin-collapsed.png'
+        Assert-CardGeometry $shotBiConn.Path $lay.CardY 130 'music-account: A connected built-in collapsed'
+        Assert-PillCopy $shotBiConn.Path $lay.CardY 'CONNECTED' 'music-account: A connected built-in collapsed'
+        Assert-ActionCard $shotBiConn.Path $lay.CardY $actConnected $actLimited 'music-account: A connected built-in collapsed'
+        Assert-HelpCopy $shotBiConn.Path $lay.HelpY 'Connected' 'music-account: A connected built-in collapsed'
+        Assert-StatusCopy $shotBiConn.Path $lay.StatusY $errConnected $errDisconnected $false 'music-account: A connected built-in collapsed'
+        Assert-ToggleCopy $shotBiConn.Path $lay.ToggleLinkY $togOwn $togBuiltIn 'music-account: A connected built-in collapsed'
+        $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+        Assert-True ($ec -eq 1) 'music-account: A connected built-in collapsed keeps 1 edit (URL only)' "visibleEdits=$ec"
+
+        # Disconnect clears token + profile, returns READY enabled.
+        Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+        $discOk = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq '') } 4000
+        Assert-True $discOk 'music-account: A Disconnect clears display name + premium + ClientId stays empty' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium) clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+        $gone = Wait-FileGone $tokenFile 2500
+        Assert-True $gone 'music-account: A Disconnect deletes the token file' 'spotify-token.dat still exists'
+        Start-Sleep -Milliseconds 350
+        $shotDisc = Save-Shot $proc.Main 'music-account-10-disconnected.png'
+        Assert-CardGeometry $shotDisc.Path $lay.CardY 130 'music-account: A disconnected'
+        Assert-PillCopy $shotDisc.Path $lay.CardY 'READY' 'music-account: A disconnected'
+        Assert-ActionPrimary $shotDisc.Path $lay.CardY $actConnect $actConnecting $true 'music-account: A disconnected'
+        Assert-HelpCopy $shotDisc.Path $lay.HelpY 'BuiltIn' 'music-account: A disconnected'
+        Assert-StatusCopy $shotDisc.Path $lay.StatusY $errDisconnected $errRuntime $false 'music-account: A disconnected'
+
+        # Blank click then Escape closes the box; reopen shows collapsed 1 edit.
+        [SClick]::ForceForeground($proc.Main) | Out-Null
+        Click-At $proc.Shell ([int][Math]::Round($lay.PanelX + 180)) ([int][Math]::Round($lay.PanelY + 14))
+        Start-Sleep -Milliseconds 220
+        [SClick]::KeyDownUp($proc.Shell, 0x1B)
+        Start-Sleep -Milliseconds 480
+        $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+        Assert-True ($ec -eq 0) 'music-account: A Escape with no field focused closes the box and hides all TextBoxes' "visibleEdits=$ec info=" + [SClick]::EditInfo($proc.Shell)
+        Click-At $proc.Shell 114 734
+        Start-Sleep -Milliseconds 750
+        $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+        Assert-True ($ec -eq 1) 'music-account: A reopening shows Spotify built-in collapsed with 1 edit' "visibleEdits=$ec"
+        $idAt = Find-VisibleEditAt $proc.Shell $lay.ClientFieldCx $lay.ClientFieldCy
+        Assert-True ($idAt -eq [IntPtr]::Zero) 'music-account: A reopened collapsed built-in has no Client ID box' "edits=" + [SClick]::EditInfo($proc.Shell)
+        Assert-True (Test-Alive $proc) 'music-account: A launcher alive after Escape reopen'
     } catch {
-        Fail 'music-account: P6-P7 unexpected exception' $_.Exception.Message
+        Fail 'music-account: A unexpected exception' $_.Exception.Message
     } finally {
         Stop-Launcher $proc
     }
 
-    # ---- P8: corrupt token shows READY, not CONNECTED; reconciliation clears stale name/premium ----
+    # =======================================================================
+    # B: saved custom, env empty, free stub -> CONNECTED, premium=false
+    # =======================================================================
     Reset-Store -Root $Store -LastPage 'home' -Static
-    Set-LauncherJson -StoreRoot $Store -Values @{ SpotifyClientId = $goodClientId; SpotifyDisplayName = 'Stale Name'; SpotifyPremium = $true; MusicSource = 'spotify' }
-    $null = New-Item -ItemType Directory -Force -Path (Split-Path $tokenFile -Parent)
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify'; SpotifyClientId = $goodClientId }
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'free' -ClientId '')
+        if ($null -eq $proc) { Fail 'music-account: B launcher starts (saved custom, free stub)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 600
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 1) 'music-account: B saved custom opens collapsed with 1 edit' "visibleEdits=$ec"
+            $shotB = Save-Shot $proc.Main 'music-account-11-free-ready.png'
+            Assert-CardGeometry $shotB.Path $lay.CardY 130 'music-account: B ready'
+            Assert-PillCopy $shotB.Path $lay.CardY 'READY' 'music-account: B ready'
+            Assert-ActionPrimary $shotB.Path $lay.CardY $actConnect $actConnecting $true 'music-account: B ready'
+            Assert-HelpCopy $shotB.Path $lay.HelpY 'Custom' 'music-account: B ready'
+            Assert-ToggleCopy $shotB.Path $lay.ToggleLinkY $togBuiltIn $togOwn 'music-account: B ready'
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $freeOk = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq 'Stub Listener') -and (-not [bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq $goodClientId) } 4000
+            Assert-True $freeOk 'music-account: B free stub Connect saves Stub Listener + SpotifyPremium=false + keeps custom ClientId' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium) clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            $tokLen = Get-TokenLength $tokenFile
+            Assert-True ($tokLen -gt 0) 'music-account: B free stub Connect writes the token file' "len=$tokLen"
+            Start-Sleep -Milliseconds 300
+            $shotBc = Save-Shot $proc.Main 'music-account-12-free-connected.png'
+            Assert-CardGeometry $shotBc.Path $lay.CardY 130 'music-account: B connected free'
+            Assert-PillCopy $shotBc.Path $lay.CardY 'CONNECTED' 'music-account: B connected free'
+            Assert-ActionCard $shotBc.Path $lay.CardY $actConnected $actLimited 'music-account: B connected free'
+            Assert-HelpCopy $shotBc.Path $lay.HelpY 'Connected' 'music-account: B connected free'
+            Assert-StatusCopy $shotBc.Path $lay.StatusY $errConnected $errDisconnected $false 'music-account: B connected free'
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $freeDisc = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq $goodClientId) } 4000
+            Assert-True $freeDisc 'music-account: B Disconnect clears display + premium and keeps custom ClientId' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium) clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            $gone = Wait-FileGone $tokenFile 2500
+            Assert-True $gone 'music-account: B Disconnect deletes the token file' 'spotify-token.dat still exists'
+            Assert-True (Test-Alive $proc) 'music-account: B launcher alive after free stub'
+        }
+    } catch {
+        Fail 'music-account: B unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+
+    # =======================================================================
+    # C: relaunch keeps token (built-in connect, stop, relaunch -> CONNECTED)
+    # =======================================================================
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify' }
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId '')
+        if ($null -eq $proc) { Fail 'music-account: C launcher starts (token persist, first launch)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 600
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $cConn = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq 'Stub Listener') -and ([bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq '') } 4000
+            Assert-True $cConn 'music-account: C first launch built-in stub Connect saves Stub Listener + premium' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium)")
+            $tokLen = Get-TokenLength $tokenFile
+            Assert-True ($tokLen -gt 0) 'music-account: C token exists before stopping launcher' "len=$tokLen"
+            Start-Sleep -Milliseconds 320
+        }
+    } catch {
+        Fail 'music-account: C first launch unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+    $tokLen = Get-TokenLength $tokenFile
+    Assert-True ($tokLen -gt 0) 'music-account: C token persists on disk after stopping launcher' "len=$tokLen"
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId '')
+        if ($null -eq $proc) { Fail 'music-account: C launcher starts (token persist, relaunch)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 700
+            $tokLen = Get-TokenLength $tokenFile
+            Assert-True ($tokLen -gt 0) 'music-account: C token survives relaunch startup reconcile' "len=$tokLen"
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+            $shotCr = Save-Shot $proc.Main 'music-account-13-relaunch-connected.png'
+            Assert-CardGeometry $shotCr.Path $lay.CardY 130 'music-account: C relaunch connected'
+            Assert-PillCopy $shotCr.Path $lay.CardY 'CONNECTED' 'music-account: C relaunch connected'
+            Assert-ActionCard $shotCr.Path $lay.CardY $actConnected $actLimited 'music-account: C relaunch connected'
+            Assert-HelpCopy $shotCr.Path $lay.HelpY 'Connected' 'music-account: C relaunch connected'
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $crDisc = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq '') } 4000
+            Assert-True $crDisc 'music-account: C Disconnect on relaunch clears display + premium' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium)")
+            $gone = Wait-FileGone $tokenFile 2500
+            Assert-True $gone 'music-account: C Disconnect on relaunch deletes token' 'spotify-token.dat still exists'
+            Start-Sleep -Milliseconds 320
+            $shotCd = Save-Shot $proc.Main 'music-account-14-relaunch-disconnected.png'
+            Assert-PillCopy $shotCd.Path $lay.CardY 'READY' 'music-account: C relaunch disconnected'
+            Assert-ActionPrimary $shotCd.Path $lay.CardY $actConnect $actConnecting $true 'music-account: C relaunch disconnected'
+            Assert-True (Test-Alive $proc) 'music-account: C launcher alive after relaunch disconnect'
+        }
+    } catch {
+        Fail 'music-account: C relaunch unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+
+    # =======================================================================
+    # D-H: connect error stubs with saved custom ID (denied/fail/network/timeout/invalid_client)
+    # =======================================================================
+    $errSpecs = @(
+        @{ Stub = 'denied';         Copy = $errCancelled;     Name = 'denied' },
+        @{ Stub = 'fail';           Copy = $errNetwork;       Name = 'fail' },
+        @{ Stub = 'network';        Copy = $errNetwork;       Name = 'network' },
+        @{ Stub = 'timeout';        Copy = $errTimeoutFit;    Name = 'timeout' },
+        @{ Stub = 'invalid_client'; Copy = $errInvalidClient; Name = 'invalid_client' }
+    )
+    foreach ($spec in $errSpecs) {
+        Reset-Store -Root $Store -LastPage 'home' -Static
+        Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify'; SpotifyClientId = $goodClientId }
+        $proc = $null
+        try {
+            $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub $spec.Stub -ClientId '')
+            if ($null -eq $proc) { Fail ("music-account: stub $($spec.Name) launcher starts") 'no main window within 20s' }
+            else {
+                Start-Sleep -Milliseconds 600
+                $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+                Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+                Start-Sleep -Milliseconds 950
+                $j = Read-JsonRetry $jsonPath
+                Assert-True (($null -ne $j) -and ([string]$j.SpotifyClientId -eq $goodClientId) -and ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium)) ("music-account: stub $($spec.Name) leaves launcher.json unchanged") ("clientId='$($j.SpotifyClientId)' name='$($j.SpotifyDisplayName)' premium=$($j.SpotifyPremium)")
+                Assert-True (-not (Test-Path -LiteralPath $tokenFile)) ("music-account: stub $($spec.Name) writes no token") 'spotify-token.dat exists'
+                $shotErr = Save-Shot $proc.Main ("music-account-15-err-{0}.png" -f $spec.Name)
+                Assert-CardGeometry $shotErr.Path $lay.CardY 130 ("music-account: stub $($spec.Name)")
+                Assert-PillCopy $shotErr.Path $lay.CardY 'READY' ("music-account: stub $($spec.Name)")
+                Assert-ActionPrimary $shotErr.Path $lay.CardY $actConnect $actConnecting $true ("music-account: stub $($spec.Name)")
+                Assert-StatusCopy $shotErr.Path $lay.StatusY $spec.Copy $errDisconnected $true ("music-account: stub $($spec.Name)")
+                Assert-ToggleCopy $shotErr.Path $lay.ToggleLinkY $togBuiltIn $togOwn ("music-account: stub $($spec.Name)")
+                Assert-True (Test-Alive $proc) ("music-account: stub $($spec.Name) launcher alive")
+            }
+        } catch {
+            Fail ("music-account: stub $($spec.Name) unexpected exception") $_.Exception.Message
+        } finally {
+            Stop-Launcher $proc
+        }
+    }
+
+    # =======================================================================
+    # I: built-in limited stub (rate-limited alias) -> LIMITED pill + disconnect card
+    # =======================================================================
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify' }
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'rate-limited' -ClientId '')
+        if ($null -eq $proc) { Fail 'music-account: I launcher starts (built-in rate-limited stub)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 600
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $limOk = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq 'Stub Listener') -and ([bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq '') } 4000
+            Assert-True $limOk 'music-account: I built-in limited stub saves Stub Listener + premium + empty ClientId' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium) clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            $tokLen = Get-TokenLength $tokenFile
+            Assert-True ($tokLen -gt 0) 'music-account: I built-in limited stub writes the token file' "len=$tokLen"
+            Start-Sleep -Milliseconds 380
+            $shotLi = Save-Shot $proc.Main 'music-account-16-limited-builtin.png'
+            Assert-CardGeometry $shotLi.Path $lay.CardY 130 'music-account: I limited built-in'
+            Assert-PillCopy $shotLi.Path $lay.CardY 'LIMITED' 'music-account: I limited built-in'
+            Assert-ActionCard $shotLi.Path $lay.CardY $actLimited $actConnected 'music-account: I limited built-in'
+            Assert-HelpCopy $shotLi.Path $lay.HelpY 'LimitedBuiltIn' 'music-account: I limited built-in'
+            Assert-StatusCopy $shotLi.Path $lay.StatusY $errLimitedBuiltInFit $errRateLimitedFit $false 'music-account: I limited built-in'
+            Assert-ToggleCopy $shotLi.Path $lay.ToggleLinkY $togOwn $togBuiltIn 'music-account: I limited built-in'
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $limDisc = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq '') } 4000
+            Assert-True $limDisc 'music-account: I Limited Disconnect clears display + premium' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium)")
+            $gone = Wait-FileGone $tokenFile 2500
+            Assert-True $gone 'music-account: I Limited Disconnect deletes token' 'spotify-token.dat still exists'
+            Start-Sleep -Milliseconds 350
+            $shotLid = Save-Shot $proc.Main 'music-account-17-limited-builtin-disconnected.png'
+            Assert-PillCopy $shotLid.Path $lay.CardY 'READY' 'music-account: I limited disconnected'
+            Assert-ActionPrimary $shotLid.Path $lay.CardY $actConnect $actConnecting $true 'music-account: I limited disconnected'
+            Assert-True (Test-Alive $proc) 'music-account: I launcher alive after limited disconnect'
+        }
+    } catch {
+        Fail 'music-account: I unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+
+    # =======================================================================
+    # J: saved custom limited stub ('limited' alias) -> LIMITED + rate-limit copy
+    # =======================================================================
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify'; SpotifyClientId = $goodClientId }
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'limited' -ClientId '')
+        if ($null -eq $proc) { Fail 'music-account: J launcher starts (custom limited stub)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 600
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $jOk = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq 'Stub Listener') -and ([bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq $goodClientId) } 4000
+            Assert-True $jOk 'music-account: J custom limited stub saves Stub Listener + premium + custom ClientId' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium) clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            $tokLen = Get-TokenLength $tokenFile
+            Assert-True ($tokLen -gt 0) 'music-account: J custom limited stub writes token file' "len=$tokLen"
+            Start-Sleep -Milliseconds 380
+            $shotLj = Save-Shot $proc.Main 'music-account-18-limited-custom.png'
+            Assert-CardGeometry $shotLj.Path $lay.CardY 130 'music-account: J limited custom'
+            Assert-PillCopy $shotLj.Path $lay.CardY 'LIMITED' 'music-account: J limited custom'
+            Assert-ActionCard $shotLj.Path $lay.CardY $actLimited $actConnected 'music-account: J limited custom'
+            Assert-HelpCopy $shotLj.Path $lay.HelpY 'LimitedCustom' 'music-account: J limited custom'
+            Assert-StatusCopy $shotLj.Path $lay.StatusY $errRateLimitedFit $errLimitedBuiltInFit $false 'music-account: J limited custom'
+            Assert-ToggleCopy $shotLj.Path $lay.ToggleLinkY $togBuiltIn $togOwn 'music-account: J limited custom'
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $jDisc = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq $goodClientId) } 4000
+            Assert-True $jDisc 'music-account: J Limited Disconnect clears display + premium and keeps custom ID' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium) clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            $gone = Wait-FileGone $tokenFile 2500
+            Assert-True $gone 'music-account: J Limited Disconnect deletes token' 'spotify-token.dat still exists'
+            Assert-True (Test-Alive $proc) 'music-account: J launcher alive after custom limited disconnect'
+        }
+    } catch {
+        Fail 'music-account: J unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+
+    # =======================================================================
+    # K: env off + empty settings -> NO CLIENT ID expanded 166, disabled Connect,
+    #    field editable: save custom -> READY custom; clear -> NO CLIENT ID
+    # =======================================================================
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify' }
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId 'off')
+        if ($null -eq $proc) { Fail 'music-account: K launcher starts (env off, empty settings)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 600
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify -Expanded
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 2) 'music-account: K env off + empty settings expands card with URL + Client ID TextBoxes' "visibleEdits=$ec info=" + [SClick]::EditInfo($proc.Shell)
+            $idEdit = Find-VisibleEditAt $proc.Shell $lay.ClientFieldCx $lay.ClientFieldCy
+            Assert-True ($idEdit -ne [IntPtr]::Zero) 'music-account: K Client ID TextBox visible at expanded field centre' "at=($($lay.ClientFieldCx),$($lay.ClientFieldCy)) edits=" + [SClick]::EditInfo($proc.Shell)
+            $idText = if ($idEdit -ne [IntPtr]::Zero) { [SClick]::EditText($idEdit) } else { '<none>' }
+            Assert-True ($idText -eq '') 'music-account: K Client ID TextBox starts empty with env off' "text='$idText'"
+            $shotK = Save-Shot $proc.Main 'music-account-19-envoff-noclient.png'
+            Assert-CardGeometry $shotK.Path $lay.CardY 166 'music-account: K env off'
+            Assert-PillCopy $shotK.Path $lay.CardY 'NO CLIENT ID' 'music-account: K env off'
+            Assert-ActionPrimary $shotK.Path $lay.CardY $actConnect $actConnecting $false 'music-account: K env off'
+            Assert-HelpCopy $shotK.Path $lay.HelpY 'NoClient' 'music-account: K env off'
+            Assert-ToggleAbsent $shotK.Path $lay.ToggleLinkY 'music-account: K env off'
+            Assert-StatusCopy $shotK.Path $lay.StatusY $errRuntime $errDisconnected $true 'music-account: K env off'
+            # Disabled Connect is inert.
+            [SClick]::ForceForeground($proc.Main) | Out-Null
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            Start-Sleep -Milliseconds 550
+            $jK = Read-JsonRetry $jsonPath
+            Assert-True (($null -ne $jK) -and ([string]$jK.SpotifyClientId -eq '') -and ([string]$jK.SpotifyDisplayName -eq '') -and (-not [bool]$jK.SpotifyPremium)) 'music-account: K clicking disabled Connect Spotify with no Client ID is inert' ("clientId='$($jK.SpotifyClientId)' name='$($jK.SpotifyDisplayName)' premium=$($jK.SpotifyPremium)")
+            Assert-True (-not (Test-Path -LiteralPath $tokenFile)) 'music-account: K disabled Connect row writes no token' 'spotify-token.dat exists'
+            # Save custom while env off -> READY custom expanded, field stays editable.
+            $null = Submit-ClientId -Proc $proc -Lay $lay -Text $goodClientId -How enter
+            $kSave = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq $goodClientId } 3000
+            Assert-True $kSave 'music-account: K saving custom ID with env off persists it to launcher.json' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            Start-Sleep -Milliseconds 380
+            $lay = Get-MusicLayout -Online -Spotify -HasStatus -SpotifyExpanded
+            $shotK2 = Save-Shot $proc.Main 'music-account-20-envoff-custom-ready.png'
+            Assert-CardGeometry $shotK2.Path $lay.CardY 166 'music-account: K env off saved custom'
+            Assert-PillCopy $shotK2.Path $lay.CardY 'READY' 'music-account: K env off saved custom'
+            Assert-ActionPrimary $shotK2.Path $lay.CardY $actConnect $actConnecting $true 'music-account: K env off saved custom'
+            Assert-HelpCopy $shotK2.Path $lay.HelpY 'Custom' 'music-account: K env off saved custom'
+            Assert-ToggleAbsent $shotK2.Path $lay.ToggleLinkY 'music-account: K env off saved custom'
+            Assert-StatusCopy $shotK2.Path $lay.StatusY $errSaved $errDisconnected $false 'music-account: K env off saved custom'
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 2) 'music-account: K env off saved custom stays expanded with 2 edits' "visibleEdits=$ec"
+            # Clear field with env off -> NO CLIENT ID, Connect disabled again.
+            $null = Submit-ClientId -Proc $proc -Lay $lay -Text '' -How enter
+            $kClear = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq '' } 3000
+            Assert-True $kClear 'music-account: K clearing the field with env off clears saved custom ID' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            Start-Sleep -Milliseconds 400
+            $lay = Get-MusicLayout -Online -Spotify -HasStatus -SpotifyExpanded
+            $shotK3 = Save-Shot $proc.Main 'music-account-21-envoff-cleared.png'
+            Assert-CardGeometry $shotK3.Path $lay.CardY 166 'music-account: K env off cleared'
+            Assert-PillCopy $shotK3.Path $lay.CardY 'NO CLIENT ID' 'music-account: K env off cleared'
+            Assert-ActionPrimary $shotK3.Path $lay.CardY $actConnect $actConnecting $false 'music-account: K env off cleared'
+            Assert-HelpCopy $shotK3.Path $lay.HelpY 'NoClient' 'music-account: K env off cleared'
+            Assert-ToggleAbsent $shotK3.Path $lay.ToggleLinkY 'music-account: K env off cleared'
+            Assert-StatusCopy $shotK3.Path $lay.StatusY $errClearedOff $errDisconnected $false 'music-account: K env off cleared'
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 2) 'music-account: K env off cleared stays expanded with 2 edits' "visibleEdits=$ec"
+            Assert-True (Test-Alive $proc) 'music-account: K launcher alive after env off save/clear'
+        }
+    } catch {
+        Fail 'music-account: K unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+
+    # =======================================================================
+    # L: env off + saved custom -> READY custom expanded; Connect works; clear -> NO CLIENT ID
+    # =======================================================================
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify'; SpotifyClientId = $goodClientId }
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId 'off')
+        if ($null -eq $proc) { Fail 'music-account: L launcher starts (env off, saved custom)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 600
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify -Expanded
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 2) 'music-account: L env off + saved custom opens expanded with 2 edits' "visibleEdits=$ec"
+            $idEdit = Find-VisibleEditAt $proc.Shell $lay.ClientFieldCx $lay.ClientFieldCy
+            $idText = if ($idEdit -ne [IntPtr]::Zero) { [SClick]::EditText($idEdit) } else { '<none>' }
+            Assert-True ($idText -eq $goodClientId) 'music-account: L saved custom ID seeds the expanded field' "text='$idText' expected='$goodClientId'"
+            $shotL = Save-Shot $proc.Main 'music-account-22-envoff-saved-ready.png'
+            Assert-CardGeometry $shotL.Path $lay.CardY 166 'music-account: L env off saved ready'
+            Assert-PillCopy $shotL.Path $lay.CardY 'READY' 'music-account: L env off saved ready'
+            Assert-ActionPrimary $shotL.Path $lay.CardY $actConnect $actConnecting $true 'music-account: L env off saved ready'
+            Assert-HelpCopy $shotL.Path $lay.HelpY 'Custom' 'music-account: L env off saved ready'
+            Assert-ToggleAbsent $shotL.Path $lay.ToggleLinkY 'music-account: L env off saved ready'
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $lConn = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq 'Stub Listener') -and ([bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq $goodClientId) } 4000
+            Assert-True $lConn 'music-account: L env off saved custom Connect saves Stub Listener + premium' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium) clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            $tokLen = Get-TokenLength $tokenFile
+            Assert-True ($tokLen -gt 0) 'music-account: L env off saved custom Connect writes token' "len=$tokLen"
+            Start-Sleep -Milliseconds 320
+            $shotLc = Save-Shot $proc.Main 'music-account-23-envoff-connected.png'
+            Assert-CardGeometry $shotLc.Path $lay.CardY 166 'music-account: L env off connected'
+            Assert-PillCopy $shotLc.Path $lay.CardY 'CONNECTED' 'music-account: L env off connected'
+            Assert-ActionCard $shotLc.Path $lay.CardY $actConnected $actLimited 'music-account: L env off connected'
+            Assert-HelpCopy $shotLc.Path $lay.HelpY 'Connected' 'music-account: L env off connected'
+            Assert-StatusCopy $shotLc.Path $lay.StatusY $errConnected $errDisconnected $false 'music-account: L env off connected'
+            # Clear field -> NO CLIENT ID, token/profile gone.
+            $null = Submit-ClientId -Proc $proc -Lay $lay -Text '' -How enter
+            $lClear = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyClientId -eq '') -and ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium) } 4000
+            Assert-True $lClear 'music-account: L clearing field with env off clears ClientId + display + premium' ("clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)' name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium)")
+            $gone = Wait-FileGone $tokenFile 2500
+            Assert-True $gone 'music-account: L clearing field with env off deletes token' 'spotify-token.dat still exists'
+            Start-Sleep -Milliseconds 400
+            $shotLd = Save-Shot $proc.Main 'music-account-24-envoff-cleared-after-connect.png'
+            Assert-CardGeometry $shotLd.Path $lay.CardY 166 'music-account: L env off cleared after connect'
+            Assert-PillCopy $shotLd.Path $lay.CardY 'NO CLIENT ID' 'music-account: L env off cleared after connect'
+            Assert-ActionPrimary $shotLd.Path $lay.CardY $actConnect $actConnecting $false 'music-account: L env off cleared after connect'
+            Assert-HelpCopy $shotLd.Path $lay.HelpY 'NoClient' 'music-account: L env off cleared after connect'
+            Assert-ToggleAbsent $shotLd.Path $lay.ToggleLinkY 'music-account: L env off cleared after connect'
+            Assert-StatusCopy $shotLd.Path $lay.StatusY $errClearedOff $errDisconnected $false 'music-account: L env off cleared after connect'
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 2) 'music-account: L card stays expanded with 2 edits after clearing' "visibleEdits=$ec"
+            Assert-True (Test-Alive $proc) 'music-account: L launcher alive after env off connect/clear'
+        }
+    } catch {
+        Fail 'music-account: L unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+
+    # =======================================================================
+    # M/N: env none / 0 -> NO CLIENT ID expanded, disabled Connect, no toggle
+    # =======================================================================
+    foreach ($tok in @('none', '0')) {
+        Reset-Store -Root $Store -LastPage 'home' -Static
+        Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify' }
+        $proc = $null
+        try {
+            $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId $tok)
+            if ($null -eq $proc) { Fail ("music-account: env $tok launcher starts") 'no main window within 20s' }
+            else {
+                Start-Sleep -Milliseconds 600
+                $lay = Open-SpotifyBox -Proc $proc -SeededSpotify -Expanded
+                $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+                Assert-True ($ec -eq 2) ("music-account: env $tok expands card (2 edits)") "visibleEdits=$ec"
+                $shotM = Save-Shot $proc.Main ("music-account-25-env-{0}.png" -f $tok)
+                Assert-CardGeometry $shotM.Path $lay.CardY 166 ("music-account: env $tok")
+                Assert-PillCopy $shotM.Path $lay.CardY 'NO CLIENT ID' ("music-account: env $tok")
+                Assert-ActionPrimary $shotM.Path $lay.CardY $actConnect $actConnecting $false ("music-account: env $tok")
+                Assert-HelpCopy $shotM.Path $lay.HelpY 'NoClient' ("music-account: env $tok")
+                Assert-ToggleAbsent $shotM.Path $lay.ToggleLinkY ("music-account: env $tok")
+                Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+                Start-Sleep -Milliseconds 520
+                $jM = Read-JsonRetry $jsonPath
+                Assert-True (($null -ne $jM) -and ([string]$jM.SpotifyDisplayName -eq '') -and ([bool]$jM.SpotifyPremium -eq $false)) ("music-account: env $tok disabled Connect is inert") ("name='$($jM.SpotifyDisplayName)' premium=$($jM.SpotifyPremium)")
+                Assert-True (-not (Test-Path -LiteralPath $tokenFile)) ("music-account: env $tok writes no token") 'spotify-token.dat exists'
+                Assert-True (Test-Alive $proc) ("music-account: env $tok launcher alive")
+            }
+        } catch {
+            Fail ("music-account: env $tok unexpected exception") $_.Exception.Message
+        } finally {
+            Stop-Launcher $proc
+        }
+    }
+
+    # =======================================================================
+    # O: env valid custom wins (no saved) -> collapsed 130, field/toggle hidden
+    # =======================================================================
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify' }
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId $secondClientId)
+        if ($null -eq $proc) { Fail 'music-account: O launcher starts (env valid custom)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 600
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 1) 'music-account: O env custom collapses card with 1 edit (URL only)' "visibleEdits=$ec"
+            $idAt = Find-VisibleEditAt $proc.Shell $lay.ClientFieldCx $lay.ClientFieldCy
+            Assert-True ($idAt -eq [IntPtr]::Zero) 'music-account: O env custom hides the Client ID field' "edits=" + [SClick]::EditInfo($proc.Shell)
+            $shotO = Save-Shot $proc.Main 'music-account-26-envcustom-ready.png'
+            Assert-CardGeometry $shotO.Path $lay.CardY 130 'music-account: O env custom'
+            Assert-PillCopy $shotO.Path $lay.CardY 'READY' 'music-account: O env custom'
+            Assert-ActionPrimary $shotO.Path $lay.CardY $actConnect $actConnecting $true 'music-account: O env custom'
+            Assert-HelpCopy $shotO.Path $lay.HelpY 'Custom' 'music-account: O env custom'
+            Assert-ToggleAbsent $shotO.Path $lay.ToggleLinkY 'music-account: O env custom'
+            $jO = Read-JsonRetry $jsonPath
+            Assert-True ([string]$jO.SpotifyClientId -eq '') 'music-account: O env custom is never written into launcher.json' ("SpotifyClientId='$($jO.SpotifyClientId)'")
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $oConn = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq 'Stub Listener') -and ([bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq '') } 4000
+            Assert-True $oConn 'music-account: O env custom Connect saves Stub Listener + premium, JSON ClientId stays empty' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium) clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            $tokLen = Get-TokenLength $tokenFile
+            Assert-True ($tokLen -gt 0) 'music-account: O env custom Connect writes token' "len=$tokLen"
+            Start-Sleep -Milliseconds 320
+            $shotOc = Save-Shot $proc.Main 'music-account-27-envcustom-connected.png'
+            Assert-CardGeometry $shotOc.Path $lay.CardY 130 'music-account: O env custom connected'
+            Assert-PillCopy $shotOc.Path $lay.CardY 'CONNECTED' 'music-account: O env custom connected'
+            Assert-ActionCard $shotOc.Path $lay.CardY $actConnected $actLimited 'music-account: O env custom connected'
+            Assert-HelpCopy $shotOc.Path $lay.HelpY 'Connected' 'music-account: O env custom connected'
+            Assert-StatusCopy $shotOc.Path $lay.StatusY $errConnected $errDisconnected $false 'music-account: O env custom connected'
+            Assert-ToggleAbsent $shotOc.Path $lay.ToggleLinkY 'music-account: O env custom connected'
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $oDisc = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq '') } 4000
+            Assert-True $oDisc 'music-account: O env custom Disconnect clears display + premium' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium)")
+            $gone = Wait-FileGone $tokenFile 2500
+            Assert-True $gone 'music-account: O env custom Disconnect deletes token' 'spotify-token.dat still exists'
+            Start-Sleep -Milliseconds 320
+            $shotOd = Save-Shot $proc.Main 'music-account-28-envcustom-disconnected.png'
+            Assert-PillCopy $shotOd.Path $lay.CardY 'READY' 'music-account: O env custom disconnected'
+            Assert-ActionPrimary $shotOd.Path $lay.CardY $actConnect $actConnecting $true 'music-account: O env custom disconnected'
+            Assert-True (Test-Alive $proc) 'music-account: O launcher alive after env custom connect/disconnect'
+        }
+    } catch {
+        Fail 'music-account: O unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+
+    # =======================================================================
+    # P: env invalid string ignored -> built-in READY collapsed, toggle visible
+    # =======================================================================
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify' }
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId 'bad id!')
+        if ($null -eq $proc) { Fail 'music-account: P launcher starts (env invalid ignored)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 600
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 1) 'music-account: P invalid env ignored -> built-in collapsed 1 edit' "visibleEdits=$ec"
+            $shotP = Save-Shot $proc.Main 'music-account-29-envinvalid-builtin.png'
+            Assert-CardGeometry $shotP.Path $lay.CardY 130 'music-account: P env invalid'
+            Assert-PillCopy $shotP.Path $lay.CardY 'READY' 'music-account: P env invalid'
+            Assert-ActionPrimary $shotP.Path $lay.CardY $actConnect $actConnecting $true 'music-account: P env invalid'
+            Assert-HelpCopy $shotP.Path $lay.HelpY 'BuiltIn' 'music-account: P env invalid'
+            Assert-ToggleCopy $shotP.Path $lay.ToggleLinkY $togOwn $togBuiltIn 'music-account: P env invalid'
+            Assert-True (Test-Alive $proc) 'music-account: P launcher alive'
+        }
+    } catch {
+        Fail 'music-account: P unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+
+    # =======================================================================
+    # P2: env invalid + saved custom -> falls through to saved custom (SettingsCustom)
+    # =======================================================================
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify'; SpotifyClientId = $goodClientId }
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId 'bad id!')
+        if ($null -eq $proc) { Fail 'music-account: P2 launcher starts (env invalid + saved custom)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 600
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 1) 'music-account: P2 invalid env ignored -> saved custom collapsed 1 edit' "visibleEdits=$ec"
+            $shotP2 = Save-Shot $proc.Main 'music-account-30-envinvalid-saved-custom.png'
+            Assert-CardGeometry $shotP2.Path $lay.CardY 130 'music-account: P2 env invalid + saved custom'
+            Assert-PillCopy $shotP2.Path $lay.CardY 'READY' 'music-account: P2 env invalid + saved custom'
+            Assert-ActionPrimary $shotP2.Path $lay.CardY $actConnect $actConnecting $true 'music-account: P2 env invalid + saved custom'
+            Assert-HelpCopy $shotP2.Path $lay.HelpY 'Custom' 'music-account: P2 env invalid + saved custom'
+            Assert-ToggleCopy $shotP2.Path $lay.ToggleLinkY $togBuiltIn $togOwn 'music-account: P2 env invalid + saved custom'
+            Assert-True (Test-Alive $proc) 'music-account: P2 launcher alive'
+        }
+    } catch {
+        Fail 'music-account: P2 unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+
+    # =======================================================================
+    # Q: env equal to built-in ID -> BuiltIn, collapsed, toggle visible, JSON empty
+    # =======================================================================
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify' }
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId $builtInId)
+        if ($null -eq $proc) { Fail 'music-account: Q launcher starts (env == built-in ID)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 600
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 1) 'music-account: Q env built-in ID -> built-in collapsed 1 edit' "visibleEdits=$ec"
+            $shotQ = Save-Shot $proc.Main 'music-account-31-env-builtin.png'
+            Assert-CardGeometry $shotQ.Path $lay.CardY 130 'music-account: Q env built-in'
+            Assert-PillCopy $shotQ.Path $lay.CardY 'READY' 'music-account: Q env built-in'
+            Assert-ActionPrimary $shotQ.Path $lay.CardY $actConnect $actConnecting $true 'music-account: Q env built-in'
+            Assert-HelpCopy $shotQ.Path $lay.HelpY 'BuiltIn' 'music-account: Q env built-in'
+            Assert-ToggleCopy $shotQ.Path $lay.ToggleLinkY $togOwn $togBuiltIn 'music-account: Q env built-in'
+            Assert-True (Test-Alive $proc) 'music-account: Q launcher alive'
+        }
+    } catch {
+        Fail 'music-account: Q unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+
+    # =======================================================================
+    # R: legacy saved SpotifyClientId == built-in -> normalized to empty on disk, built-in READY
+    # =======================================================================
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify'; SpotifyClientId = $builtInId }
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId '')
+        if ($null -eq $proc) { Fail 'music-account: R launcher starts (legacy built-in saved ID)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 700
+            $normOk = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq '' } 3000
+            Assert-True $normOk 'music-account: R legacy saved built-in ID normalizes to empty/null on disk after startup' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 1) 'music-account: R legacy built-in -> built-in collapsed 1 edit' "visibleEdits=$ec"
+            $shotR = Save-Shot $proc.Main 'music-account-32-legacy-builtin.png'
+            Assert-CardGeometry $shotR.Path $lay.CardY 130 'music-account: R legacy built-in'
+            Assert-PillCopy $shotR.Path $lay.CardY 'READY' 'music-account: R legacy built-in'
+            Assert-ActionPrimary $shotR.Path $lay.CardY $actConnect $actConnecting $true 'music-account: R legacy built-in'
+            Assert-HelpCopy $shotR.Path $lay.HelpY 'BuiltIn' 'music-account: R legacy built-in'
+            Assert-ToggleCopy $shotR.Path $lay.ToggleLinkY $togOwn $togBuiltIn 'music-account: R legacy built-in'
+            Assert-True (-not (Test-Path -LiteralPath $tokenFile)) 'music-account: R legacy built-in with no token writes no token' 'spotify-token.dat exists'
+            Assert-True (Test-Alive $proc) 'music-account: R launcher alive'
+        }
+    } catch {
+        Fail 'music-account: R unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+
+    # =======================================================================
+    # S: legacy custom preserved; toggle clears/expands; save/clear flow in expanded card
+    # =======================================================================
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify'; SpotifyClientId = $goodClientId }
+    $proc = $null
+    try {
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId '')
+        if ($null -eq $proc) { Fail 'music-account: S launcher starts (legacy custom saved ID)' 'no main window within 20s' }
+        else {
+            Start-Sleep -Milliseconds 650
+            $jS = Read-JsonRetry $jsonPath
+            Assert-True ([string]$jS.SpotifyClientId -eq $goodClientId) 'music-account: S legacy custom ID is preserved on startup' ("SpotifyClientId='$($jS.SpotifyClientId)'")
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+            $shotS = Save-Shot $proc.Main 'music-account-33-legacy-custom.png'
+            Assert-CardGeometry $shotS.Path $lay.CardY 130 'music-account: S legacy custom'
+            Assert-PillCopy $shotS.Path $lay.CardY 'READY' 'music-account: S legacy custom'
+            Assert-ActionPrimary $shotS.Path $lay.CardY $actConnect $actConnecting $true 'music-account: S legacy custom'
+            Assert-HelpCopy $shotS.Path $lay.HelpY 'Custom' 'music-account: S legacy custom'
+            Assert-ToggleCopy $shotS.Path $lay.ToggleLinkY $togBuiltIn $togOwn 'music-account: S legacy custom'
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 1) 'music-account: S legacy custom opens collapsed with 1 edit' "visibleEdits=$ec"
+            # Toggle (collapsed SettingsCustom) -> clears saved custom -> built-in collapsed.
+            Click-At $proc.Shell ([int][Math]::Round($lay.ToggleCenterX)) ([int][Math]::Round($lay.ToggleCenterY))
+            $sClr = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq '' } 3000
+            Assert-True $sClr 'music-account: S collapsed SettingsCustom toggle clears saved custom' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            Start-Sleep -Milliseconds 420
+            $shotS2 = Save-Shot $proc.Main 'music-account-34-legacy-custom-cleared.png'
+            Assert-CardGeometry $shotS2.Path $lay.CardY 130 'music-account: S cleared built-in'
+            Assert-PillCopy $shotS2.Path $lay.CardY 'READY' 'music-account: S cleared built-in'
+            Assert-HelpCopy $shotS2.Path $lay.HelpY 'BuiltIn' 'music-account: S cleared built-in'
+            Assert-ToggleCopy $shotS2.Path $lay.ToggleLinkY $togOwn $togBuiltIn 'music-account: S cleared built-in'
+            Assert-StatusCopy $shotS2.Path $lay.StatusY $errClearedBuiltIn $errDisconnected $false 'music-account: S cleared built-in'
+            # Toggle again (BuiltIn collapsed) -> expands 166, field empty, Hide Client ID.
+            Click-At $proc.Shell ([int][Math]::Round($lay.ToggleCenterX)) ([int][Math]::Round($lay.ToggleCenterY))
+            Start-Sleep -Milliseconds 450
+            $layE = Get-MusicLayout -Online -Spotify -HasStatus -SpotifyExpanded
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 2) 'music-account: S toggle expands built-in card to 2 edits' "visibleEdits=$ec"
+            $idEdit = Find-VisibleEditAt $proc.Shell $layE.ClientFieldCx $layE.ClientFieldCy
+            $idText = if ($idEdit -ne [IntPtr]::Zero) { [SClick]::EditText($idEdit) } else { '<none>' }
+            Assert-True ($idText -eq '') 'music-account: S expanded built-in field is empty' "text='$idText'"
+            $shotS3 = Save-Shot $proc.Main 'music-account-35-expanded-builtin.png'
+            Assert-CardGeometry $shotS3.Path $layE.CardY 166 'music-account: S expanded built-in'
+            Assert-ToggleCopy $shotS3.Path $layE.ToggleLinkY $togHide $togOwn 'music-account: S expanded built-in'
+            Assert-HelpCopy $shotS3.Path $layE.HelpY 'BuiltIn' 'music-account: S expanded built-in'
+            # Save secondClientId -> SettingsCustom expanded, toggle Use built-in one-click ID.
+            $null = Submit-ClientId -Proc $proc -Lay $layE -Text $secondClientId -How enter
+            $sSave = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq $secondClientId } 3000
+            Assert-True $sSave 'music-account: S expanded field save persists custom ID' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            Start-Sleep -Milliseconds 380
+            $shotS4 = Save-Shot $proc.Main 'music-account-36-expanded-custom-saved.png'
+            Assert-CardGeometry $shotS4.Path $layE.CardY 166 'music-account: S expanded custom saved'
+            Assert-PillCopy $shotS4.Path $layE.CardY 'READY' 'music-account: S expanded custom saved'
+            Assert-ActionPrimary $shotS4.Path $layE.CardY $actConnect $actConnecting $true 'music-account: S expanded custom saved'
+            Assert-HelpCopy $shotS4.Path $layE.HelpY 'Custom' 'music-account: S expanded custom saved'
+            Assert-ToggleCopy $shotS4.Path $layE.ToggleLinkY $togBuiltIn $togOwn 'music-account: S expanded custom saved'
+            Assert-StatusCopy $shotS4.Path $layE.StatusY $errSaved $errDisconnected $false 'music-account: S expanded custom saved'
+            # Clear field -> BuiltIn with expanded flag still true (2 edits, Hide Client ID).
+            $null = Submit-ClientId -Proc $proc -Lay $layE -Text '' -How enter
+            $sClr2 = Wait-JsonCustom $jsonPath { param($j) [string]$j.SpotifyClientId -eq '' } 3000
+            Assert-True $sClr2 'music-account: S clearing expanded field clears saved custom ID' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            Start-Sleep -Milliseconds 400
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 2) 'music-account: S cleared built-in keeps expanded flag (2 edits)' "visibleEdits=$ec"
+            $shotS5 = Save-Shot $proc.Main 'music-account-37-expanded-builtin-cleared.png'
+            Assert-CardGeometry $shotS5.Path $layE.CardY 166 'music-account: S expanded built-in cleared'
+            Assert-PillCopy $shotS5.Path $layE.CardY 'READY' 'music-account: S expanded built-in cleared'
+            Assert-HelpCopy $shotS5.Path $layE.HelpY 'BuiltIn' 'music-account: S expanded built-in cleared'
+            Assert-ToggleCopy $shotS5.Path $layE.ToggleLinkY $togHide $togOwn 'music-account: S expanded built-in cleared'
+            Assert-StatusCopy $shotS5.Path $layE.StatusY $errClearedBuiltIn $errDisconnected $false 'music-account: S expanded built-in cleared'
+            # Hide Client ID -> collapsed built-in 130, 1 edit.
+            Click-At $proc.Shell ([int][Math]::Round($layE.ToggleCenterX)) ([int][Math]::Round($layE.ToggleCenterY))
+            Start-Sleep -Milliseconds 450
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 1) 'music-account: S Hide Client ID collapses to 1 edit' "visibleEdits=$ec"
+            $shotS6 = Save-Shot $proc.Main 'music-account-38-hidden-builtin.png'
+            Assert-CardGeometry $shotS6.Path $lay.CardY 130 'music-account: S hidden built-in'
+            Assert-PillCopy $shotS6.Path $lay.CardY 'READY' 'music-account: S hidden built-in'
+            Assert-ToggleCopy $shotS6.Path $lay.ToggleLinkY $togOwn $togBuiltIn 'music-account: S hidden built-in'
+            Assert-True (Test-Alive $proc) 'music-account: S launcher alive after legacy custom flow'
+        }
+    } catch {
+        Fail 'music-account: S unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+    }
+
+    # =======================================================================
+    # T: corrupt token + saved custom + stale display/premium -> deleted/cleared, READY,
+    #    then Connect works with a real token; Disconnect clears
+    # =======================================================================
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify'; SpotifyClientId = $goodClientId; SpotifyDisplayName = 'Stale Name'; SpotifyPremium = $true }
+    $musicDir = Join-Path $Store 'music'
+    if (-not (Test-Path -LiteralPath $musicDir)) { $null = New-Item -ItemType Directory -Force -Path $musicDir }
     [System.IO.File]::WriteAllBytes($tokenFile, [System.Text.Encoding]::ASCII.GetBytes('not-a-token'))
     $proc = $null
     try {
-        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_MUSIC_HOST = 'off'; SUSPICION_SPOTIFY_AUTH_STUB = 'premium' }
-        if ($null -eq $proc) { Fail 'music-account: launcher starts for corrupt token (P8)' 'no main window within 20s' }
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId '')
+        if ($null -eq $proc) { Fail 'music-account: T launcher starts (corrupt token + saved custom)' 'no main window within 20s' }
         else {
-            Start-Sleep -Milliseconds 800
-            $jRec = Read-JsonRetry $jsonPath
-            $recOk = ($null -ne $jRec) -and ([string]$jRec.SpotifyDisplayName -eq '') -and (-not [bool]$jRec.SpotifyPremium)
-            Assert-True $recOk 'music-account: corrupt token reconciles stale name/premium away at startup' ("name='$($jRec.SpotifyDisplayName)' premium=$($jRec.SpotifyPremium)")
-            Click-At $proc.Shell 114 734
-            Start-Sleep -Milliseconds 800
-            $layS2 = Get-MusicLayout -Online -Spotify -HasStatus
-            $shotCorrupt = Save-Shot $proc.Main 'music-account-07-corrupt-token.png'
-            $pillY0 = [int][Math]::Round($layS2.CardY + 6); $pillY1 = [int][Math]::Round($layS2.CardY + 22)
-            $cyanCor = Get-ShotColorCount $shotCorrupt.Path 210 $pillY0 306 $pillY1 0x3F 0xE7 0xFF 45
-            $greenCor = Get-ShotColorCount $shotCorrupt.Path 210 $pillY0 306 $pillY1 0x4C 0xF0 0xAE 45
-            Assert-True (($cyanCor -gt 4) -and ($greenCor -eq 0)) 'music-account: corrupt token shows READY cyan pill, not CONNECTED' "cyan=$cyanCor green=$greenCor"
-            Click-At $proc.Shell 172 ([int][Math]::Round($layS2.AccountActionCy))
-            $prem2 = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq 'Stub Listener') -and ([bool]$j.SpotifyPremium) } 4000
-            Assert-True $prem2 'music-account: premium stub Connect replaces the corrupt token session' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium)")
-            Start-Sleep -Milliseconds 280
-            $newLen = if (Test-Path -LiteralPath $tokenFile) { (Get-Item -LiteralPath $tokenFile).Length } else { -1 }
-            Assert-True (($newLen -gt 0) -and ($newLen -ne 11)) 'music-account: corrupt token file is replaced by a real DPAPI token' "len=$newLen"
-            Assert-True (Test-Alive $proc) 'music-account: launcher alive after P8'
+            Start-Sleep -Milliseconds 750
+            $tRecon = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyClientId -eq $goodClientId) -and ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium) } 3500
+            Assert-True $tRecon 'music-account: T startup reconcile clears stale display/premium and keeps saved custom ID' ("clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)' name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium)")
+            # Corrupt token is treated as no token (TokenStore.Load -> null); it is overwritten by the next Connect.
+            $lay = Open-SpotifyBox -Proc $proc -SeededSpotify
+            $shotT = Save-Shot $proc.Main 'music-account-39-corrupt-token-ready.png'
+            Assert-CardGeometry $shotT.Path $lay.CardY 130 'music-account: T corrupt token ready'
+            Assert-PillCopy $shotT.Path $lay.CardY 'READY' 'music-account: T corrupt token ready'
+            Assert-ActionPrimary $shotT.Path $lay.CardY $actConnect $actConnecting $true 'music-account: T corrupt token ready'
+            Assert-HelpCopy $shotT.Path $lay.HelpY 'Custom' 'music-account: T corrupt token ready'
+            Assert-ToggleCopy $shotT.Path $lay.ToggleLinkY $togBuiltIn $togOwn 'music-account: T corrupt token ready'
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $tConn = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq 'Stub Listener') -and ([bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq $goodClientId) } 4000
+            Assert-True $tConn 'music-account: T Connect after reconcile saves Stub Listener + premium + custom ID' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium) clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            $tokLen = Get-TokenLength $tokenFile
+            Assert-True ($tokLen -gt 11) 'music-account: T Connect writes a real (non-corrupt) token longer than the seeded garbage' "len=$tokLen"
+            Start-Sleep -Milliseconds 320
+            $shotTc = Save-Shot $proc.Main 'music-account-40-corrupt-token-connected.png'
+            Assert-PillCopy $shotTc.Path $lay.CardY 'CONNECTED' 'music-account: T corrupt token connected'
+            Assert-ActionCard $shotTc.Path $lay.CardY $actConnected $actLimited 'music-account: T corrupt token connected'
+            Assert-HelpCopy $shotTc.Path $lay.HelpY 'Connected' 'music-account: T corrupt token connected'
+            Assert-StatusCopy $shotTc.Path $lay.StatusY $errConnected $errDisconnected $false 'music-account: T corrupt token connected'
+            Click-At $proc.Shell ([int][Math]::Round($lay.AccountActionCx)) ([int][Math]::Round($lay.AccountActionCy))
+            $tDisc = Wait-JsonCustom $jsonPath { param($j) ([string]$j.SpotifyDisplayName -eq '') -and (-not [bool]$j.SpotifyPremium) -and ([string]$j.SpotifyClientId -eq $goodClientId) } 4000
+            Assert-True $tDisc 'music-account: T Disconnect clears display + premium and keeps saved custom ID' ("name='$((Read-JsonRetry $jsonPath).SpotifyDisplayName)' premium=$((Read-JsonRetry $jsonPath).SpotifyPremium) clientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)'")
+            $gone = Wait-FileGone $tokenFile 2500
+            Assert-True $gone 'music-account: T Disconnect deletes the real token' 'spotify-token.dat still exists'
+            $shotTd = Save-Shot $proc.Main 'music-account-41-corrupt-token-disconnected.png'
+            Assert-PillCopy $shotTd.Path $lay.CardY 'READY' 'music-account: T corrupt token disconnected'
+            Assert-ActionPrimary $shotTd.Path $lay.CardY $actConnect $actConnecting $true 'music-account: T corrupt token disconnected'
+            Assert-True (Test-Alive $proc) 'music-account: T launcher alive after corrupt token flow'
         }
     } catch {
-        Fail 'music-account: P8 unexpected exception' $_.Exception.Message
+        Fail 'music-account: T unexpected exception' $_.Exception.Message
     } finally {
         Stop-Launcher $proc
     }
 
-    # ---- P9: min-window fit (layout math + 1240x850 launch with max Spotify box) ----
+    # =======================================================================
+    # U: P9 minimum supported window 1240x850 with Spotify link + status
+    # =======================================================================
     $layMax = Get-MusicLayout -Online -Spotify -HasTrack -HasStatus
-    Assert-True ($layMax.Ph -eq 670) 'music-account: max Spotify box height is 670 at 1360x880' "ph=$($layMax.Ph)"
-    Assert-True (($layMax.PanelY -eq 38) -and ($layMax.PanelBottom -eq 708)) 'music-account: max Spotify box sits at y=38..708 at 1360x880' "panelY=$($layMax.PanelY) bottom=$($layMax.PanelBottom)"
+    Assert-True ($layMax.Ph -eq 666) 'music-account: U P9 max panel height with Spotify+track+status is 666' "ph=$($layMax.Ph)"
+    Assert-True ($layMax.PanelY -eq 42 -and $layMax.PanelBottom -eq 708) 'music-account: U P9 at 1360x880 panel spans y=42..708' "panelY=$($layMax.PanelY) bottom=$($layMax.PanelBottom)"
     $toggleYMin = 850.0 - 34.0 - 86.0 - 44.0
     $panelYMin = [Math]::Max(8.0, $toggleYMin - 8.0 - $layMax.Ph)
-    Assert-True (($panelYMin -eq 8.0) -and (($panelYMin + $layMax.Ph) -le ($toggleYMin - 8.0))) 'music-account: max Spotify box fits at 1240x850 (panelY=8, bottom 678)' "panelY=$panelYMin bottom=$($panelYMin + $layMax.Ph) toggleBottom=$($toggleYMin - 8)"
-
+    Assert-True ($panelYMin -eq 12 -and ($panelYMin + $layMax.Ph) -le ($toggleYMin - 8.0)) 'music-account: U P9 at 1240x850 panel fits y=12..678 above toggle' "panelY=$panelYMin bottom=$($panelYMin + $layMax.Ph) toggleY=$toggleYMin"
     Reset-Store -Root $Store -LastPage 'home' -Static
     Set-LauncherJson -StoreRoot $Store -Values @{ MusicSource = 'spotify'; MusicExternalUrlSpotify = 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT' }
     $proc = $null
     try {
-        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_MUSIC_HOST = 'off'; SUSPICION_SPOTIFY_AUTH_STUB = 'premium' }
-        if ($null -eq $proc) { Fail 'music-account: launcher starts for min-window fit (P9)' 'no main window within 20s' }
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv (New-MusicEnv -Stub 'premium' -ClientId '')
+        if ($null -eq $proc) { Fail 'music-account: U launcher starts (min window P9)' 'no main window within 20s' }
         else {
+            Start-Sleep -Milliseconds 600
             [SClick]::SetWindowPos($proc.Main, [IntPtr]::Zero, 40, 30, 1240, 850, 0x0014) | Out-Null
-            Start-Sleep -Milliseconds 500
-            $crMin = New-Object SClick+RECT
-            [SClick]::GetClientRect($proc.Shell, [ref]$crMin) | Out-Null
-            $cwMin = $crMin.R - $crMin.L; $chMin = $crMin.B - $crMin.T
-            Assert-True (($cwMin -eq 1240) -and ($chMin -eq 850)) 'music-account: window resizes to 1240x850 for min-window fit' "client=${cwMin}x${chMin}"
-            $shotMinClosed = Save-Shot $proc.Main 'music-account-08-min-closed.png'
+            Start-Sleep -Milliseconds 550
+            $cr = New-Object SClick+RECT
+            [SClick]::GetClientRect($proc.Shell, [ref]$cr) | Out-Null
+            $cw = $cr.R - $cr.L; $ch = $cr.B - $cr.T
+            Assert-True ($cw -eq 1240 -and $ch -eq 850) 'music-account: U window resizes to client 1240x850' "client=${cw}x${ch}"
+            $shotClosed = Save-Shot $proc.Main 'music-account-42-min-closed.png'
             Click-At $proc.Shell 114 704
-            Start-Sleep -Milliseconds 800
-            $shotMinOpen = Save-Shot $proc.Main 'music-account-09-min-open.png'
-            $minDiff = Get-ShotRectDiffCount $shotMinClosed.Path $shotMinOpen.Path 14 8 330 600
-            Assert-True ($minDiff -gt 200) 'music-account: max Spotify box draws at 1240x850 from y=8' "diff=$minDiff"
-            Assert-True ((Test-Alive $proc) -and (-not (Test-Path -LiteralPath $webviewDir))) 'music-account: launcher alive at 1240x850 with host off' "webview2=$(Test-Path $webviewDir)"
+            Start-Sleep -Milliseconds 850
+            $shotOpen = Save-Shot $proc.Main 'music-account-43-min-open.png'
+            $minDiff = Get-ShotRectDiffCount $shotClosed.Path $shotOpen.Path 14 8 330 690
+            Assert-True ($minDiff -gt 200) 'music-account: U min-window music box draws in (14,8,330,690)' "diff=$minDiff"
+            $ec = @([SClick]::ChildEdits($proc.Shell, $true)).Count
+            Assert-True ($ec -eq 1) 'music-account: U min-window collapsed Spotify shows 1 edit (URL only)' "visibleEdits=$ec"
+            $idAt = Find-VisibleEditAt $proc.Shell 138 203
+            Assert-True ($idAt -eq [IntPtr]::Zero) 'music-account: U min-window collapsed card has no Client ID box' "edits=" + [SClick]::EditInfo($proc.Shell)
+            Assert-CardGeometry $shotOpen.Path 120 130 'music-account: U min-window'
+            Assert-PillCopy $shotOpen.Path 120 'READY' 'music-account: U min-window'
+            Assert-ToggleCopy $shotOpen.Path (120 + 70 + 38) $togOwn $togBuiltIn 'music-account: U min-window'
+            Assert-True ((-not (Test-Path -LiteralPath $webviewDir)) -and (-not (Test-Path -LiteralPath $webDir)) -and (-not (Test-WebView2Child $proc.Pid))) 'music-account: U min-window host off creates no webview2/web' ("webview2=$(Test-Path $webviewDir) web=$(Test-Path $webDir) children=" + ((Get-ChildProcessNames $proc.Pid) -join ','))
+            Assert-True (Test-Alive $proc) 'music-account: U launcher alive at 1240x850'
         }
     } catch {
-        Fail 'music-account: P9 min-window launch unexpected exception' $_.Exception.Message
-    } finally {
-        Stop-Launcher $proc
-    }
-
-    # ---- P10: Escape with no field focused closes the box; reopen keeps Spotify + Client ID ----
-    Reset-Store -Root $Store -LastPage 'home' -Static
-    Set-LauncherJson -StoreRoot $Store -Values @{ SpotifyClientId = $goodClientId; MusicSource = 'spotify' }
-    $proc = $null
-    try {
-        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_MUSIC_HOST = 'off'; SUSPICION_SPOTIFY_AUTH_STUB = 'premium' }
-        if ($null -eq $proc) { Fail 'music-account: launcher starts for Escape flow (P10)' 'no main window within 20s' }
-        else {
-            Start-Sleep -Milliseconds 500
-            Click-At $proc.Shell 114 734
-            Start-Sleep -Milliseconds 800
-            $layS2 = Get-MusicLayout -Online -Spotify -HasStatus
-            $shotP10Open = Save-Shot $proc.Main 'music-account-10-escape-open.png'
-            # Blank panel header pixel (no control there); click focuses the shell.
-            Click-At $proc.Shell ([int][Math]::Round($layS2.PanelX + 180)) ([int][Math]::Round($layS2.PanelY + 14))
-            Start-Sleep -Milliseconds 220
-            [SClick]::KeyDownUp($proc.Shell, 0x1B)
-            Start-Sleep -Milliseconds 450
-            $escEdits = @([SClick]::ChildEdits($proc.Shell, $true)).Count
-            Assert-True ($escEdits -eq 0) 'music-account: Escape with no field focused closes the box and hides both TextBoxes' ("visibleEdits=$escEdits info=" + [SClick]::EditInfo($proc.Shell))
-            $shotP10Closed = Save-Shot $proc.Main 'music-account-11-escape-closed.png'
-            $panelDiff = Get-ShotRectDiffCount $shotP10Open.Path $shotP10Closed.Path 14 ([int][Math]::Round($layS2.PanelY)) 330 708
-            Assert-True ($panelDiff -gt 200) 'music-account: Escape closes the music box (frame changes)' "diff=$panelDiff"
-            Click-At $proc.Shell 114 734
-            Start-Sleep -Milliseconds 700
-            $reEdits = @([SClick]::ChildEdits($proc.Shell, $true)).Count
-            Assert-True ($reEdits -eq 2) 'music-account: reopening restores Spotify box with both TextBoxes' "visibleEdits=$reEdits"
-            $reId = Find-VisibleEditAt $proc.Shell $layS2.ClientFieldCx $layS2.ClientFieldCy
-            if ($reId -ne [IntPtr]::Zero) {
-                $reText = [SClick]::EditText($reId)
-                Assert-True ($reText -eq $goodClientId) 'music-account: reopening restores the saved Client ID in the field' "text='$reText' expected='$goodClientId'"
-            } else {
-                Fail 'music-account: Client ID edit after reopen' ("edits=" + [SClick]::EditInfo($proc.Shell))
-            }
-            Assert-True (Test-Alive $proc) 'music-account: launcher alive after P10'
-        }
-    } catch {
-        Fail 'music-account: P10 unexpected exception' $_.Exception.Message
+        Fail 'music-account: U unexpected exception' $_.Exception.Message
     } finally {
         Stop-Launcher $proc
     }
@@ -4281,7 +5295,7 @@ function Get-ShortPath([string]$Path) {
 # (x 268..1400, bottom 30..6), binarises at luminance 100 and scales 3x nearest
 # (winrt OCR drops the backslash path in grayscale/bicubic, keeps it thresholded).
 $script:HarnessOcrScript = @'
-param([string]$ShotPath, [string]$Language = 'en-US', [int]$Threshold = 100)
+param([string]$ShotPath, [string]$Language = 'en-US', [int]$Threshold = 100, [int]$X0 = -1, [int]$Y0 = -1, [int]$X1 = -1, [int]$Y1 = -1, [double]$Scale = 3.0)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -4300,13 +5314,21 @@ $src = New-Object System.Drawing.Bitmap $ShotPath
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("suspicion-status-ocr-" + $PID + ".png")
 try {
     $w = $src.Width; $h = $src.Height
-    $x0 = [Math]::Min(268, [Math]::Max(0, $w - 1))
-    $x1 = [Math]::Min(1400, $w)
-    $y0 = [Math]::Max(0, $h - 30)
-    $y1 = [Math]::Max($y0 + 1, $h - 6)
+    if ($X0 -lt 0 -or $X1 -lt 0 -or $Y0 -lt 0 -or $Y1 -lt 0) {
+        # Default crop: the painted status bar (x 268..1400, bottom 30..6).
+        $x0 = [Math]::Min(268, [Math]::Max(0, $w - 1))
+        $x1 = [Math]::Min(1400, $w)
+        $y0 = [Math]::Max(0, $h - 30)
+        $y1 = [Math]::Max($y0 + 1, $h - 6)
+    } else {
+        $x0 = [Math]::Max(0, [Math]::Min($X0, $w - 1))
+        $x1 = [Math]::Max($x0 + 1, [Math]::Min($X1, $w))
+        $y0 = [Math]::Max(0, [Math]::Min($Y0, $h - 1))
+        $y1 = [Math]::Max($y0 + 1, [Math]::Min($Y1, $h))
+    }
     if ($y1 -gt $h) { $y1 = $h }
     $cw = $x1 - $x0; $ch = $y1 - $y0
-    $scale = 3.0
+    $scale = if ($Scale -gt 0) { $Scale } else { 3.0 }
     $ow = [int]($cw * $scale); $oh = [int]($ch * $scale)
     $out = New-Object System.Drawing.Bitmap $ow, $oh
     try {
@@ -4343,6 +5365,155 @@ function Get-StatusBarTextOcr([string]$ShotPath) {
     $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $helper -ShotPath $ShotPath 2>&1
     return (@($out | ForEach-Object { [string]$_ }) -join ' ')
 }
+
+# OCR an arbitrary screenshot rectangle (x0,y0..x1,y1 inclusive), binarised at Threshold and scaled.
+function Get-RegionOcr([string]$ShotPath, [int]$X0, [int]$Y0, [int]$X1, [int]$Y1, [int]$Threshold = 100, [double]$Scale = 3.5) {
+    $helper = Join-Path ([System.IO.Path]::GetTempPath()) 'suspicion-harness-ocr.ps1'
+    [System.IO.File]::WriteAllText($helper, $script:HarnessOcrScript, (New-Object System.Text.UTF8Encoding($false)))
+    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $helper -ShotPath $ShotPath -Threshold $Threshold -X0 $X0 -Y0 $Y0 -X1 ($X1 + 1) -Y1 ($Y1 + 1) -Scale $Scale 2>&1
+    return (@($out | ForEach-Object { [string]$_ }) -join ' ')
+}
+
+# Compares a rendered band against a template rendered from the launcher's own embedded
+# Pixelify Sans font (exact px/style, TextRenderingHint.AntiAliasGridFit, GenericTypographic
+# NoWrap+Ellipsis rect draw, y - px*0.12). Windows OCR cannot read this pixel font at
+# 8-11.5 px, so ink-mask IoU against the exact expected copy is the deterministic check.
+# Runs in Windows PowerShell 5.1 (desktop GDI+) because the pixel font raster matches the
+# WinForms launcher's output there; the expected copy must beat the wrong template.
+$script:TextMatchCs = @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+
+public static class TextMatch {
+    static bool[,] Mask(Bitmap b, int ox, int oy, int w, int h, int thresh, bool invert) {
+        var m = new bool[w, h];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                var c = b.GetPixel(ox + x, oy + y);
+                double l = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
+                m[x, y] = invert ? l <= thresh : l >= thresh;
+            }
+        return m;
+    }
+    static void Trim(bool[,] full, int w, int h, out bool[,] trimmed, out int tw, out int th) {
+        int minx = w, maxx = -1, miny = h, maxy = -1;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (full[x, y]) { if (x < minx) minx = x; if (x > maxx) maxx = x; if (y < miny) miny = y; if (y > maxy) maxy = y; }
+        if (maxx < 0) { trimmed = new bool[1, 1]; tw = 0; th = 0; return; }
+        tw = maxx - minx + 1; th = maxy - miny + 1;
+        trimmed = new bool[tw, th];
+        for (int y = 0; y < th; y++)
+            for (int x = 0; x < tw; x++)
+                trimmed[x, y] = full[x + minx, y + miny];
+    }
+    static double BestIou(bool[,] sm, int sw, int sh, bool[,] tm, int tw, int th) {
+        if (tw == 0 || th == 0) return 0;
+        const int maxShift = 4;
+        double best = 0;
+        for (int dy = -maxShift; dy <= maxShift; dy++)
+            for (int dx = -maxShift; dx <= maxShift; dx++) {
+                int inter = 0, uni = 0;
+                int loX = Math.Min(0, dx), hiX = Math.Max(sw, dx + tw);
+                int loY = Math.Min(0, dy), hiY = Math.Max(sh, dy + th);
+                for (int y = loY; y < hiY; y++)
+                    for (int x = loX; x < hiX; x++) {
+                        bool s = x >= 0 && x < sw && y >= 0 && y < sh && sm[x, y];
+                        int tx = x - dx, ty = y - dy;
+                        bool t = tx >= 0 && tx < tw && ty >= 0 && ty < th && tm[tx, ty];
+                        if (s || t) { uni++; if (s && t) inter++; }
+                    }
+                double iou = uni == 0 ? 0 : (double)inter / uni;
+                if (iou > best) best = iou;
+            }
+        return best;
+    }
+    public static string Analyze(string shotPath, string fontPath, string expected, string wrong, int x0, int y0, int x1, int y1, int shotThresh, float px, int bold, int invert) {
+        var pfc = new PrivateFontCollection();
+        pfc.AddFontFile(fontPath);
+        var font = new Font(pfc.Families[0], px, bold == 1 ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+        int sw = x1 - x0 + 1, sh = y1 - y0 + 1;
+        using (var shot = new Bitmap(shotPath)) {
+            var full = Mask(shot, x0, y0, sw, sh, shotThresh, invert == 1);
+            bool[,] sm; int iw, ih;
+            Trim(full, sw, sh, out sm, out iw, out ih);
+            Func<string, double> score = (text) => {
+                using (var tb = new Bitmap(300, 44)) {
+                    using (var g = Graphics.FromImage(tb)) {
+                        g.Clear(Color.Black);
+                        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                        using (var sf = (StringFormat)StringFormat.GenericTypographic.Clone()) {
+                            sf.Trimming = StringTrimming.EllipsisCharacter;
+                            sf.FormatFlags = StringFormatFlags.NoWrap;
+                            var rect = new RectangleF(4, 4 - px * 0.12f, 4000, font.GetHeight(g) + 4);
+                            g.DrawString(text, font, Brushes.White, rect, sf);
+                        }
+                    }
+                    var tfull = Mask(tb, 0, 0, 300, 44, 30, false);
+                    bool[,] tm; int tw, th;
+                    Trim(tfull, 300, 44, out tm, out tw, out th);
+                    return BestIou(sm, iw, ih, tm, tw, th);
+                }
+            };
+            double se = score(expected), swrong = score(wrong);
+            return string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:F3}|{1:F3}|{2}|{3}", se, swrong, iw, ih);
+        }
+    }
+}
+'@
+
+$script:TextMatchPsScript = @'
+param([string]$ShotPath, [string]$FontPath, [string]$CsPath, [string]$Expected, [string]$Wrong, [int]$X0, [int]$Y0, [int]$X1, [int]$Y1, [int]$Threshold = 60, [double]$Px = 10.5, [int]$Bold = 1, [int]$Invert = 0)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$code = Get-Content -LiteralPath $CsPath -Raw
+Add-Type -TypeDefinition $code -ReferencedAssemblies System.Drawing
+[Console]::Out.Write([TextMatch]::Analyze($ShotPath, $FontPath, $Expected, $Wrong, $X0, $Y0, $X1, $Y1, $Threshold, [single]$Px, $Bold, $Invert))
+'@
+
+function Get-TextTemplateMatch {
+    param(
+        [Parameter(Mandatory=$true)][string]$ShotPath,
+        [Parameter(Mandatory=$true)][string]$Text,
+        [string]$Wrong = '',
+        [Parameter(Mandatory=$true)][int]$X0,
+        [Parameter(Mandatory=$true)][int]$Y0,
+        [Parameter(Mandatory=$true)][int]$X1,
+        [Parameter(Mandatory=$true)][int]$Y1,
+        [double]$Px = 10.5,
+        [switch]$Bold,
+        [switch]$Invert,
+        [int]$Threshold = 60
+    )
+    $font = Join-Path $suspicionRoot 'launcher-src\SuspicionLauncher\Assets\Fonts\PixelifySans.ttf'
+    if (-not (Test-Path -LiteralPath $font)) { return $null }
+    $helper = Join-Path ([System.IO.Path]::GetTempPath()) 'suspicion-harness-textmatch.ps1'
+    $cs = Join-Path ([System.IO.Path]::GetTempPath()) 'suspicion-harness-textmatch.cs'
+    [System.IO.File]::WriteAllText($helper, $script:TextMatchPsScript, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($cs, $script:TextMatchCs, (New-Object System.Text.UTF8Encoding($false)))
+    $boldInt = if ($Bold) { 1 } else { 0 }
+    $invInt = if ($Invert) { 1 } else { 0 }
+    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $helper -ShotPath $ShotPath -FontPath $font -CsPath $cs -Expected $Text -Wrong $Wrong -X0 $X0 -Y0 $Y0 -X1 ($X1 + 1) -Y1 ($Y1 + 1) -Threshold $Threshold -Px $Px -Bold $boldInt -Invert $invInt 2>&1
+    $line = (@($out | ForEach-Object { [string]$_ }) -join ' ').Trim()
+    $p = $line -split '\|'
+    if ($p.Count -lt 4) { return $null }
+    $se = 0.0; $sw = 0.0; $iw = 0; $ih = 0
+    if (-not [double]::TryParse($p[0], [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$se)) { return $null }
+    if (-not [double]::TryParse($p[1], [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$sw)) { return $null }
+    if (-not [int]::TryParse($p[2], [ref]$iw) -or -not [int]::TryParse($p[3], [ref]$ih)) { return $null }
+    return [pscustomobject]@{ ExpectedIou = $se; WrongIou = $sw; InkWidth = $iw; InkHeight = $ih }
+}
+
+function Get-HintTemplateMatch([string]$ShotPath, [string]$Text, [int]$X0 = 272, [int]$Y0 = 322, [int]$X1 = 440, [int]$Y1 = 340, [int]$Threshold = 60, [double]$Px = 10.5) {
+    $other = if ($Text -like 'Native:*') { 'Classic: NVIDIA only' } else { 'Native: NVIDIA / AMD / Intel' }
+    return Get-TextTemplateMatch -ShotPath $ShotPath -Text $Text -Wrong $other -X0 $X0 -Y0 $Y0 -X1 $X1 -Y1 $Y1 -Px $Px -Bold -Threshold $Threshold
+}
+
+# Em-dash copy used by the music-account card copy asserts.
+$script:EmDash = [string][char]0x2014
 
 function Get-NormalizedOcrText([string]$Text) {
     if ($null -eq $Text) { return '' }
@@ -4711,6 +5882,14 @@ function Invoke-PlayOptions {
         $shotClassic = Save-Shot $proc.Main 'play-options-00-home-classic-1360.png'
         Assert-True ($shotClassic.Colors -gt 8) 'play-options: Home page painted at 1360x880' "colors=$($shotClassic.Colors)"
 
+        # Play Options cleanup: one bigger engine hint at (276,326); the old frame-gen row
+        # (276,348,168,28) is gone, so the band below the hint holds no text at all.
+        $classicHint = Get-HintTemplateMatch $shotClassic.Path 'Classic: NVIDIA only'
+        Assert-True ($null -ne $classicHint -and $classicHint.ExpectedIou -ge 0.38 -and ($classicHint.ExpectedIou - $classicHint.WrongIou) -ge 0.04) 'play-options: Classic hint matches "Classic: NVIDIA only" (10.5 px bold Pixelify Sans)' ("iou=$($classicHint.ExpectedIou) wrong=$($classicHint.WrongIou)")
+        Assert-True ($classicHint.InkWidth -ge 88 -and $classicHint.InkWidth -le 100 -and $classicHint.InkHeight -ge 6 -and $classicHint.InkHeight -le 9) 'play-options: Classic hint is rendered at 10.5 px bold (ink 88..100 x 6..9 px)' ("w=$($classicHint.InkWidth) h=$($classicHint.InkHeight)")
+        $classicLower = Get-ShotBrightRowInfo $shotClassic.Path 276 346 444 386 110 2
+        Assert-True ($classicLower.Pixels -eq 0) 'play-options: Home Classic has no frame-gen row below the hint (band 276,346-444,386 has no bright pixels)' ("bright=$($classicLower.Pixels)")
+
         Click-At $proc.Shell 319.5 302
         $okNative = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
         $jNui = Read-JsonRetry $jsonPath
@@ -4720,6 +5899,13 @@ function Invoke-PlayOptions {
         $shotNative = Save-Shot $proc.Main 'play-options-01-home-native-1360.png'
         $gutterDiff = Get-ShotRectDiffCount $shotClassic.Path $shotNative.Path 276 286 444 318 24
         Assert-True ($gutterDiff -gt 10) 'play-options: Native selected repaints the engine switch gutter (classic vs native shots differ)' "diffPixels=$gutterDiff"
+        $hintBandDiff = Get-ShotRectDiffCount $shotClassic.Path $shotNative.Path 276 320 444 344 24
+        Assert-True ($hintBandDiff -gt 10) 'play-options: Classic vs Native repaint the single engine hint band' "diffPixels=$hintBandDiff"
+        $nativeHint = Get-HintTemplateMatch $shotNative.Path 'Native: NVIDIA / AMD / Intel'
+        Assert-True ($null -ne $nativeHint -and $nativeHint.ExpectedIou -ge 0.38 -and ($nativeHint.ExpectedIou - $nativeHint.WrongIou) -ge 0.04) 'play-options: Native hint matches "Native: NVIDIA / AMD / Intel" (10.5 px bold Pixelify Sans)' ("iou=$($nativeHint.ExpectedIou) wrong=$($nativeHint.WrongIou)")
+        Assert-True ($nativeHint.InkWidth -ge 128 -and $nativeHint.InkWidth -le 140 -and $nativeHint.InkHeight -ge 6 -and $nativeHint.InkHeight -le 9) 'play-options: Native hint is rendered at 10.5 px bold (ink 128..140 x 6..9 px)' ("w=$($nativeHint.InkWidth) h=$($nativeHint.InkHeight)")
+        $lowerBandDiff = Get-ShotRectDiffCount $shotClassic.Path $shotNative.Path 276 346 444 386 24
+        Assert-True ($lowerBandDiff -eq 0) 'play-options: only the selected engine hint is drawn (nothing changes below y=346 between Classic and Native)' "diffPixels=$lowerBandDiff"
 
         Click-At $proc.Shell 400.5 302
         $okClassic = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
@@ -4729,22 +5915,21 @@ function Invoke-PlayOptions {
         $gutterDiff2 = Get-ShotRectDiffCount $shotNative.Path $shotClassic2.Path 276 286 444 318 24
         Assert-True ($gutterDiff2 -gt 10) 'play-options: Classic selected repaints the engine switch gutter (native vs classic shots differ)' "diffPixels=$gutterDiff2"
 
-        Click-At $proc.Shell 360 362
-        $okFgOn = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $true -TimeoutMs 2500
-        Assert-True $okFgOn 'play-options: clicking frame-gen row (360,362) sets FrameGenEnabled=true'
+        # The old frame-gen row hotspot is dead on Home: (360,362) and the whole row band
+        # (276..444, 348..376) do nothing; FrameGenEnabled stays false and nothing repaints.
+        foreach ($pt in @(@(360, 362), @(300, 362), @(430, 362), @(360, 350), @(360, 374))) {
+            Click-At $proc.Shell $pt[0] $pt[1]
+            Start-Sleep -Milliseconds 220
+        }
+        $jDead = Read-JsonRetry $jsonPath
+        $deadOk = ($null -ne $jDead) -and ($jDead.EngineMode -eq 'classic') -and (-not [bool]$jDead.FrameGenEnabled) -and ($jDead.LastPage -eq 'home') -and ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) -and (Test-Alive $proc)
+        Assert-True $deadOk 'play-options: old frame-gen row (300..430, 350..374 incl. 360,362) is inert: FrameGenEnabled stays false, no dialog' ("EngineMode=$($jDead.EngineMode) FrameGenEnabled=$($jDead.FrameGenEnabled) LastPage=$($jDead.LastPage)")
         [SClick]::Move($proc.Shell, 900, 620); Start-Sleep -Milliseconds 300
-        $shotFgOn = Save-Shot $proc.Main 'play-options-03-home-fg-on-1360.png'
-        $rowDiff = Get-ShotRectDiffCount $shotClassic2.Path $shotFgOn.Path 276 348 444 376 24
-        Assert-True ($rowDiff -gt 10) 'play-options: frame gen On repaints the frame-gen row' "diffPixels=$rowDiff"
-        Click-At $proc.Shell 360 362
-        $okFgOff = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $false -TimeoutMs 2500
-        Assert-True $okFgOff 'play-options: second frame-gen click sets FrameGenEnabled=false'
-        [SClick]::Move($proc.Shell, 900, 620); Start-Sleep -Milliseconds 300
-        $shotFgOff = Save-Shot $proc.Main 'play-options-04-home-fg-off-1360.png'
-        $rowDiff2 = Get-ShotRectDiffCount $shotFgOn.Path $shotFgOff.Path 276 348 444 376 24
-        Assert-True ($rowDiff2 -gt 10) 'play-options: frame gen Off repaints the frame-gen row' "diffPixels=$rowDiff2"
+        $shotAfterDead = Save-Shot $proc.Main 'play-options-03-home-after-dead-row-clicks-1360.png'
+        $deadDiff = Get-ShotRectDiffCount $shotClassic2.Path $shotAfterDead.Path 276 286 444 390 24
+        Assert-True ($deadDiff -eq 0) 'play-options: clicking the dead Play Options zone paints nothing (switch, hint and band below unchanged)' "diffPixels=$deadDiff"
 
-        # Hit extents: outside the gutter (caption, gap, vendor hint, right of frame-gen row) is inert.
+        # Hit extents: outside the gutter (caption, gap, right of hint/row) is inert.
         foreach ($pt in @(@(450, 302), @(350, 278), @(350, 324), @(450, 362))) {
             Click-At $proc.Shell $pt[0] $pt[1]
             Start-Sleep -Milliseconds 260
@@ -4766,17 +5951,13 @@ function Invoke-PlayOptions {
         $nativeBenchOk = ($null -ne $jBench) -and ($jBench.LastPage -eq 'home') -and ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) -and (Test-Alive $proc)
         Assert-True $nativeBenchOk 'play-options: Benchmark is disabled in Native mode (click leaves LastPage=home)' ("LastPage=$($jBench.LastPage)")
 
-        # Persistence: Native + frame gen on, stop, restart.
-        Click-At $proc.Shell 360 362
-        $okFgOn2 = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $true -TimeoutMs 2500
-        Assert-True $okFgOn2 'play-options: frame gen enabled while Native is selected'
-        $jPersist = Read-JsonRetry $jsonPath
-        Assert-True (($null -ne $jPersist) -and ($jPersist.EngineMode -eq 'native') -and ([bool]$jPersist.FrameGenEnabled -eq $true)) 'play-options: launcher.json holds EngineMode=native and FrameGenEnabled=true before restart' ("EngineMode=$($jPersist.EngineMode) FrameGenEnabled=$($jPersist.FrameGenEnabled)")
-        [SClick]::Move($proc.Shell, 900, 620); Start-Sleep -Milliseconds 300
-        $shotNativeFg = Save-Shot $proc.Main 'play-options-05-native-fg-on-1360.png'
-        $fgRowNativeDiff = Get-ShotRectDiffCount $shotNative.Path $shotNativeFg.Path 276 348 444 376 24
-        Assert-True ($fgRowNativeDiff -gt 10) 'play-options: frame gen On repaints the row while Native is selected' "diffPixels=$fgRowNativeDiff"
+        # Persistence: FrameGenEnabled has no Home row anymore; seed EngineMode=native +
+        # FrameGenEnabled=true in launcher.json, restart, and verify Home paints frame gen On.
         Stop-Launcher $proc
+        $proc = $null
+        Set-LauncherJson $Store @{ EngineMode = 'native'; FrameGenEnabled = $true }
+        $jPersist = Read-JsonRetry $jsonPath
+        Assert-True (($null -ne $jPersist) -and ($jPersist.EngineMode -eq 'native') -and ([bool]$jPersist.FrameGenEnabled -eq $true)) 'play-options: seeded launcher.json holds EngineMode=native and FrameGenEnabled=true before restart' ("EngineMode=$($jPersist.EngineMode) FrameGenEnabled=$($jPersist.FrameGenEnabled)")
         $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv $nativeEnv
         if ($null -eq $proc) { Fail 'play-options: launcher restarts for persistence check' 'no main window within 20s'; return }
         Pass 'play-options: launcher restarts for persistence check'
@@ -4787,8 +5968,12 @@ function Invoke-PlayOptions {
         [SClick]::Move($proc.Shell, 900, 620); Start-Sleep -Milliseconds 300
         $shotRestart = Save-Shot $proc.Main 'play-options-06-restart-native-fg.png'
         $gutterRestartDiff = Get-ShotRectDiffCount $shotClassic.Path $shotRestart.Path 276 286 444 318 24
-        $rowRestartDiff = Get-ShotRectDiffCount $shotClassic.Path $shotRestart.Path 276 348 444 376 24
-        Assert-True (($gutterRestartDiff -gt 10) -and ($rowRestartDiff -gt 10)) 'play-options: restarted Home paints Native selected and frame gen On' "gutter=$gutterRestartDiff row=$rowRestartDiff"
+        $chipRestartDiff = Get-ShotRectDiffCount $shotNative.Path $shotRestart.Path 454 254 880 284 24
+        Assert-True (($gutterRestartDiff -gt 10) -and ($chipRestartDiff -gt 10)) 'play-options: restarted Home paints Native selected and FRAME GEN ON chip (hero chips differ from frame-gen Off)' "gutter=$gutterRestartDiff chips=$chipRestartDiff"
+        $hintRestart = Get-HintTemplateMatch $shotRestart.Path 'Native: NVIDIA / AMD / Intel'
+        Assert-True ($null -ne $hintRestart -and $hintRestart.ExpectedIou -ge 0.38 -and ($hintRestart.ExpectedIou - $hintRestart.WrongIou) -ge 0.04) 'play-options: restarted Native Home still shows only the Native hint' ("iou=$($hintRestart.ExpectedIou) wrong=$($hintRestart.WrongIou)")
+        $lowerRestart = Get-ShotBrightRowInfo $shotRestart.Path 276 346 444 386 110 2
+        Assert-True ($lowerRestart.Pixels -eq 0) 'play-options: restarted Home with frame gen On still draws no frame-gen row' ("bright=$($lowerRestart.Pixels)")
 
         # --plan from the store reflects both saved settings (no CLI override).
         $rStorePlan = Invoke-LauncherCliJson -ExePath $Exe -Arguments @('--plan', '--store', $Store) -ExtraEnv $nativeEnv
@@ -4809,6 +5994,10 @@ function Invoke-PlayOptions {
         [SClick]::Move($proc.Shell, 900, 600); Start-Sleep -Milliseconds 300
         $shotMinNative = Save-Shot $proc.Main 'play-options-07-min-native-fg-1240x850.png'
         Assert-True ($shotMinNative.Colors -gt 8) 'play-options: Home paints at 1240x850' "colors=$($shotMinNative.Colors)"
+        $minNativeHint = Get-HintTemplateMatch $shotMinNative.Path 'Native: NVIDIA / AMD / Intel'
+        Assert-True ($null -ne $minNativeHint -and $minNativeHint.ExpectedIou -ge 0.38 -and ($minNativeHint.ExpectedIou - $minNativeHint.WrongIou) -ge 0.04) 'play-options: at 1240x850 Native hint reads "Native: NVIDIA / AMD / Intel"' ("iou=$($minNativeHint.ExpectedIou) wrong=$($minNativeHint.WrongIou)")
+        $minLowerNative = Get-ShotBrightRowInfo $shotMinNative.Path 276 346 444 386 110 2
+        Assert-True ($minLowerNative.Pixels -eq 0) 'play-options: at 1240x850 no frame-gen row below the Native hint' ("bright=$($minLowerNative.Pixels)")
         Click-At $proc.Shell 400.5 302
         $minCls = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
         Assert-True $minCls 'play-options: at 1240x850 clicking Classic (400.5,302) sets EngineMode=classic'
@@ -4816,25 +6005,28 @@ function Invoke-PlayOptions {
         $shotMinClassic = Save-Shot $proc.Main 'play-options-08-min-classic-fg-1240x850.png'
         $minGutterDiff = Get-ShotRectDiffCount $shotMinNative.Path $shotMinClassic.Path 276 286 444 318 24
         Assert-True ($minGutterDiff -gt 10) 'play-options: at 1240x850 Native vs Classic shots differ in the gutter' "diffPixels=$minGutterDiff"
-        Click-At $proc.Shell 360 362
-        $minFgOff = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $false -TimeoutMs 2500
-        Assert-True $minFgOff 'play-options: at 1240x850 clicking frame-gen row (360,362) sets FrameGenEnabled=false'
-        [SClick]::Move($proc.Shell, 900, 600); Start-Sleep -Milliseconds 300
-        $shotMinClassicOff = Save-Shot $proc.Main 'play-options-09-min-classic-off-1240x850.png'
-        $minRowDiff = Get-ShotRectDiffCount $shotMinClassic.Path $shotMinClassicOff.Path 276 348 444 376 24
-        Assert-True ($minRowDiff -gt 10) 'play-options: at 1240x850 frame gen On vs Off shots differ in the row' "diffPixels=$minRowDiff"
+        $minHintDiff = Get-ShotRectDiffCount $shotMinNative.Path $shotMinClassic.Path 276 320 444 344 24
+        Assert-True ($minHintDiff -gt 10) 'play-options: at 1240x850 switching engine repaints the single hint band' "diffPixels=$minHintDiff"
+        $minHint = Get-HintTemplateMatch $shotMinClassic.Path 'Classic: NVIDIA only'
+        Assert-True ($null -ne $minHint -and $minHint.ExpectedIou -ge 0.38 -and ($minHint.ExpectedIou - $minHint.WrongIou) -ge 0.04) 'play-options: at 1240x850 Classic hint reads "Classic: NVIDIA only"' ("iou=$($minHint.ExpectedIou) wrong=$($minHint.WrongIou)")
+        $minLowerDiff = Get-ShotRectDiffCount $shotMinNative.Path $shotMinClassic.Path 276 346 444 386 24
+        Assert-True ($minLowerDiff -eq 0) 'play-options: at 1240x850 only the selected hint changes (nothing below y=346)' "diffPixels=$minLowerDiff"
+        # Dead row hotspot stays inert at 1240x850 too; seeded FrameGenEnabled=true is untouched.
+        foreach ($pt in @(@(360, 362), @(300, 362), @(430, 362))) {
+            Click-At $proc.Shell $pt[0] $pt[1]
+            Start-Sleep -Milliseconds 220
+        }
+        $jMinDead = Read-JsonRetry $jsonPath
+        $minDeadOk = ($null -ne $jMinDead) -and ($jMinDead.EngineMode -eq 'classic') -and ([bool]$jMinDead.FrameGenEnabled -eq $true) -and ($jMinDead.LastPage -eq 'home')
+        Assert-True $minDeadOk 'play-options: at 1240x850 the old frame-gen row zone is inert (EngineMode=classic, FrameGenEnabled stays true)' ("EngineMode=$($jMinDead.EngineMode) FrameGenEnabled=$($jMinDead.FrameGenEnabled) LastPage=$($jMinDead.LastPage)")
         Click-At $proc.Shell 319.5 302
         $minNat = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
-        Click-At $proc.Shell 360 362
-        $minFgOn = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $true -TimeoutMs 2500
         $jMin = Read-JsonRetry $jsonPath
-        Assert-True (($minNat -and $minFgOn) -and ($null -ne $jMin) -and ($jMin.EngineMode -eq 'native') -and ([bool]$jMin.FrameGenEnabled -eq $true)) 'play-options: at 1240x850 clicking Native + frame-gen sets native/true' ("EngineMode=$($jMin.EngineMode) FrameGenEnabled=$($jMin.FrameGenEnabled)")
+        Assert-True ($minNat -and ($null -ne $jMin) -and ($jMin.EngineMode -eq 'native') -and ([bool]$jMin.FrameGenEnabled -eq $true)) 'play-options: at 1240x850 clicking Native sets EngineMode=native and keeps FrameGenEnabled=true' ("EngineMode=$($jMin.EngineMode) FrameGenEnabled=$($jMin.FrameGenEnabled)")
         Click-At $proc.Shell 400.5 302
         $minCls2 = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
-        Click-At $proc.Shell 360 362
-        $minFgOff2 = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $false -TimeoutMs 2500
         $jMin2 = Read-JsonRetry $jsonPath
-        Assert-True (($minCls2 -and $minFgOff2) -and ($null -ne $jMin2) -and ($jMin2.EngineMode -eq 'classic') -and (-not [bool]$jMin2.FrameGenEnabled)) 'play-options: at 1240x850 clicking Classic + frame-gen sets classic/false' ("EngineMode=$($jMin2.EngineMode) FrameGenEnabled=$($jMin2.FrameGenEnabled)")
+        Assert-True ($minCls2 -and ($null -ne $jMin2) -and ($jMin2.EngineMode -eq 'classic') -and ([bool]$jMin2.FrameGenEnabled -eq $true)) 'play-options: at 1240x850 clicking Classic sets EngineMode=classic and keeps FrameGenEnabled=true' ("EngineMode=$($jMin2.EngineMode) FrameGenEnabled=$($jMin2.FrameGenEnabled)")
 
         # Classic Benchmark still navigates to Performance (bench disabled only in Native).
         Click-At $proc.Shell $benchX $benchY
@@ -4848,6 +6040,46 @@ function Invoke-PlayOptions {
         Assert-True ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) 'play-options: no dialog throughout 1360x880/1240x850 switches'
         Assert-True (Test-Alive $proc) 'play-options: launcher alive after all Play Options clicks'
 
+        # Graphics-group frame-gen control stays on the NVIDIA sub-page (seg:graphics.fg_backend);
+        # only the Home/Play frame-gen row was removed. Resize back to 1360x880 for its geometry.
+        [SClick]::SetWindowPos($proc.Main, [IntPtr]::Zero, 40, 30, 1360, 880, 0x0014) | Out-Null
+        Start-Sleep -Milliseconds 650
+        Start-Sleep -Milliseconds 300
+        $customToml = Join-Path $Store 'config\custom.toml'
+        $navGfx = Get-SidebarHits 'graphics'
+        $gfxNavHit = $navGfx['nav:graphics']
+        Click-At $proc.Shell $gfxNavHit[0] $gfxNavHit[1]
+        $gfxPageOk = Wait-JsonField -Path $jsonPath -Field 'LastPage' -Expected 'graphics' -TimeoutMs 2500
+        Assert-True $gfxPageOk 'play-options: Graphics group opens on the Graphics page' ("LastPage=$(Get-LastPage $jsonPath)")
+        $navGfx2 = Get-SidebarHits 'graphics'
+        $nvHit = $navGfx2['sub:nvidia']
+        Click-At $proc.Shell $nvHit[0] $nvHit[1]
+        $nvPageOk = Wait-JsonField -Path $jsonPath -Field 'LastPage' -Expected 'nvidia' -TimeoutMs 2500
+        Assert-True $nvPageOk 'play-options: NVIDIA sub-page opens inside the Graphics group' ("LastPage=$(Get-LastPage $jsonPath)")
+        Start-Sleep -Milliseconds 650
+        [SClick]::Move($proc.Shell, 900, 760); Start-Sleep -Milliseconds 260
+        $shotNvOff = Save-Shot $proc.Main 'play-options-14-nvidia-fg-off.png'
+        # NVIDIA page: fgCard=(254,430,552.24,400), fi=(276,448,508.24,364), first row y=478;
+        # FG backend Segmented rect=(536.24,485,248,30), segW=60.5; dlss_ngx center=(690.49,500), off=(569.49,500).
+        Click-At $proc.Shell 690.5 500
+        $fgCtlOn = Wait-JsonField -Path $jsonPath -Field 'UseCustomConfig' -Expected $true -TimeoutMs 3000
+        Start-Sleep -Milliseconds 250
+        $customText = if (Test-Path -LiteralPath $customToml) { Read-TextRetry $customToml } else { '' }
+        Assert-True ($fgCtlOn -and ($customText -match '(?m)^\s*fg_backend\s*=\s*"dlss_ngx"\s*$')) 'play-options: Graphics-group NVIDIA fg_backend control still works (dlss_ngx writes custom.toml)' ("on=$fgCtlOn text=$($customText -replace "`r`n",' / ')")
+        [SClick]::Move($proc.Shell, 900, 760); Start-Sleep -Milliseconds 260
+        $shotNvOn = Save-Shot $proc.Main 'play-options-15-nvidia-fg-dlss-ngx.png'
+        $nvCardDiff = Get-ShotRectDiffCount $shotNvOff.Path $shotNvOn.Path 254 430 806 520 24
+        Assert-True ($nvCardDiff -gt 10) 'play-options: NVIDIA frame generation card repaints when fg_backend is enabled' "diffPixels=$nvCardDiff"
+        Click-At $proc.Shell 569.5 500
+        $fgCtlOff = Wait-JsonField -Path $jsonPath -Field 'UseCustomConfig' -Expected $false -TimeoutMs 3000
+        $customGone = -not (Test-Path -LiteralPath $customToml)
+        Assert-True ($fgCtlOff -and $customGone) 'play-options: clicking fg_backend off restores the preset (UseCustomConfig=false, custom.toml removed)' ("off=$fgCtlOff customGone=$customGone")
+        $navBack = Get-SidebarHits 'graphics'
+        $playNavHit = $navBack['nav:play']
+        Click-At $proc.Shell $playNavHit[0] $playNavHit[1]
+        $okHomeBack = Wait-JsonField -Path $jsonPath -Field 'LastPage' -Expected 'home' -TimeoutMs 2500
+        Assert-True $okHomeBack 'play-options: sidebar Play returns to Home after the Graphics-group check' ("LastPage=$(Get-LastPage $jsonPath)")
+
         # UI switching never writes native INIs or creates backups (no config write until launch).
         $uiNoWrite = ((Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $seedSettingsHash) -and ((Get-FileHash -LiteralPath $menuPath -Algorithm SHA256).Hash -eq $seedMenuHash) -and (@(Get-ChildItem -LiteralPath $backupsDir -Filter 'native-*.ini' -File -ErrorAction SilentlyContinue).Count -eq 0)
         Assert-True $uiNoWrite 'play-options: UI switches persist launcher.json only; native INIs stay byte-identical with no backups' 'native tree changed during UI switches'
@@ -4856,24 +6088,20 @@ function Invoke-PlayOptions {
         # even when the store's saved EngineMode is native (design §3 CLI contract).
         Click-At $proc.Shell 319.5 302
         $okDefNative = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
-        Click-At $proc.Shell 360 362
-        $okDefFg = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $true -TimeoutMs 2500
         $jDef = Read-JsonRetry $jsonPath
-        Assert-True (($okDefNative -and $okDefFg) -and ($null -ne $jDef) -and ($jDef.EngineMode -eq 'native') -and ([bool]$jDef.FrameGenEnabled -eq $true)) 'play-options: store back to native/frame-gen-on for the --write-config default check' ("EngineMode=$($jDef.EngineMode) FrameGenEnabled=$($jDef.FrameGenEnabled)")
+        Assert-True ($okDefNative -and ($null -ne $jDef) -and ($jDef.EngineMode -eq 'native') -and ([bool]$jDef.FrameGenEnabled -eq $true)) 'play-options: store back to native with FrameGenEnabled=true for the --write-config default check' ("EngineMode=$($jDef.EngineMode) FrameGenEnabled=$($jDef.FrameGenEnabled)")
         $rWriteDefault = Invoke-LauncherCli -ExePath $Exe -Arguments @('--write-config', '--store', $Store) -ExtraEnv $nativeEnv
         $writeDefaultText = ([string]$rWriteDefault.StdOut + [string]$rWriteDefault.StdErr).Trim()
         $writeDefaultOk = ($rWriteDefault.ExitCode -eq 0) -and ($writeDefaultText -match 'suspect\.toml') -and ($writeDefaultText -notmatch 'Native Fidelity 30') -and ((Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $seedSettingsHash) -and ((Get-FileHash -LiteralPath $menuPath -Algorithm SHA256).Hash -eq $seedMenuHash)
         Assert-True $writeDefaultOk 'play-options: --write-config with no --engine-mode defaults to Classic TOML even when launcher.json says native' ("exit=$($rWriteDefault.ExitCode) out=$writeDefaultText")
 
-        # Put the store back to Classic/frame-gen off for the missing-root restart check.
-        Click-At $proc.Shell 400.5 302
-        $okResetCls = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
-        Click-At $proc.Shell 360 362
-        $okResetFg = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $false -TimeoutMs 2500
-        $jReset = Read-JsonRetry $jsonPath
-        Assert-True (($okResetCls -and $okResetFg) -and ($null -ne $jReset) -and ($jReset.EngineMode -eq 'classic') -and (-not [bool]$jReset.FrameGenEnabled)) 'play-options: store returned to classic/frame-gen-off before missing-root restart' ("EngineMode=$($jReset.EngineMode) FrameGenEnabled=$($jReset.FrameGenEnabled)")
-
+        # Put the store back to Classic/frame-gen off for the missing-root restart check
+        # (no Home UI toggle for FrameGenEnabled anymore; seed launcher.json while stopped).
         Stop-Launcher $proc
+        $proc = $null
+        Set-LauncherJson $Store @{ EngineMode = 'classic'; FrameGenEnabled = $false }
+        $jReset = Read-JsonRetry $jsonPath
+        Assert-True (($null -ne $jReset) -and ($jReset.EngineMode -eq 'classic') -and (-not [bool]$jReset.FrameGenEnabled)) 'play-options: store returned to classic/frame-gen-off before missing-root restart' ("EngineMode=$($jReset.EngineMode) FrameGenEnabled=$($jReset.FrameGenEnabled)")
 
         # ---- 9. Native missing runtime: store stays Classic, Native clickable then switch back ----
         $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv $emptyGuiEnv
@@ -5009,6 +6237,667 @@ function Invoke-PlayOptions {
 }
 
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# prepare-shaders helpers + scenario (design logs\prepare-shaders-design.md rev 2)
+# ---------------------------------------------------------------------------
+function Move-PreparePointer([IntPtr]$Handle, [int]$X, [int]$Y) {
+    if (-not ('SPrepCur' -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class SPrepCur {
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    public static bool RealMove(IntPtr h, int x, int y) {
+        POINT p = new POINT { X = x, Y = y };
+        ClientToScreen(h, ref p);
+        bool a = SetCursorPos(p.X - 1, p.Y - 1);
+        System.Threading.Thread.Sleep(30);
+        bool b = SetCursorPos(p.X, p.Y);
+        return a && b;
+    }
+}
+"@
+    }
+    [void][SPrepCur]::RealMove($Handle, $X, $Y)
+}
+
+function Test-PrepareHoverDrive([IntPtr]$Handle, [int]$X, [int]$Y) {
+    Move-PreparePointer $Handle $X $Y
+    if (-not ('SPrepCur' -as [type])) { return $false }
+    Start-Sleep -Milliseconds 120
+    return [SPrepCur]::RealMove($Handle, $X, $Y)
+}
+
+function Get-PrepareShadersGeometry([int]$W, [int]$H) {
+    $button = [pscustomobject]@{ X = 276; Y = 344; W = 168; H = 28; Right = 444; Bottom = 372; Cx = 360; Cy = 358 }
+    $caption = [pscustomobject]@{ X = 276; Y = 376; W = 168; H = 24; Right = 444; Bottom = 400 }
+    $play = [pscustomobject]@{ X = 454; Y = 296; W = 248; H = 54; Right = 702; Bottom = 350; Cx = 578; Cy = 323 }
+    $stateLineX = 456
+    $heroRow2Y = 422
+    $livePanelX = $W - 372
+    return [pscustomobject]@{
+        ClientW = $W; ClientH = $H
+        Button = $button; Caption = $caption; Play = $play
+        StateLineX = $stateLineX; HeroRow2Y = $heroRow2Y; LivePanelX = $livePanelX
+        GapButtonPlay = ($play.X - $button.Right)
+        GapButtonState = ($stateLineX - $button.Right)
+        NoOverlap = (($button.Right -lt $play.X) -and ($caption.Right -lt $play.X) -and ($button.Right -lt $stateLineX) -and ($caption.Right -lt $stateLineX) -and ($caption.Bottom -lt $heroRow2Y) -and ($button.Right -lt $livePanelX) -and ($caption.Right -lt $livePanelX) -and ($button.Bottom -lt $caption.Y))
+    }
+}
+
+function Get-PrepareCaptionMatch([string]$ShotPath, [string]$Text, [string]$Wrong = '', [int]$Line = 0) {
+    $y0 = 374; $y1 = 399
+    if ($Line -eq 1) { $y0 = 374; $y1 = 386 }
+    elseif ($Line -eq 2) { $y0 = 387; $y1 = 399 }
+    return Get-TextTemplateMatch -ShotPath $ShotPath -Text $Text -Wrong $Wrong -X0 272 -Y0 $y0 -X1 446 -Y1 $y1 -Px 8.6 -Threshold 60
+}
+
+function Get-PrepareLabelMatch([string]$ShotPath, [string]$Text, [string]$Wrong = '', [switch]$Bold, [int]$Threshold = 60) {
+    return Get-TextTemplateMatch -ShotPath $ShotPath -Text $Text -Wrong $Wrong -X0 288 -Y0 348 -X1 432 -Y1 364 -Px 10.5 -Threshold $Threshold -Bold:$Bold
+}
+
+function Assert-PrepareTemplate($Match, [string]$Name, [double]$MinIou = 0.35, [double]$MinMargin = 0.04) {
+    $ok = ($null -ne $Match) -and ($Match.ExpectedIou -ge $MinIou) -and (($Match.ExpectedIou - $Match.WrongIou) -ge $MinMargin)
+    $detail = if ($null -eq $Match) { 'template=null' } else { 'iou={0} wrong={1} ink={2}x{3}' -f $Match.ExpectedIou, $Match.WrongIou, $Match.InkWidth, $Match.InkHeight }
+    Assert-True $ok $Name $detail
+}
+
+function Assert-PrepareCaption([string]$ShotPath, [string]$Text, [string]$Wrong, [string]$Name, [int]$Line = 0) {
+    Assert-PrepareTemplate (Get-PrepareCaptionMatch $ShotPath $Text $Wrong $Line) $Name
+}
+
+function Assert-PrepareLabel([string]$ShotPath, [string]$Text, [string]$Wrong, [string]$Name, [switch]$Bold, [int]$Threshold = 60) {
+    Assert-PrepareTemplate (Get-PrepareLabelMatch $ShotPath $Text $Wrong -Bold:$Bold -Threshold $Threshold) $Name
+}
+
+function Wait-PrepareCaption([IntPtr]$Handle, [string]$FileName, [string]$Text, [string]$Wrong = '', [int]$Line = 0, [int]$TimeoutMs = 6000) {
+    $capText = $Text; $capWrong = $Wrong; $capLine = $Line
+    return Wait-ShotProbe $Handle $FileName {
+        param($s)
+        $m = Get-PrepareCaptionMatch $s.Path $capText $capWrong $capLine
+        $ok = ($null -ne $m) -and ($m.ExpectedIou -ge 0.35) -and (($m.ExpectedIou - $m.WrongIou) -ge 0.04)
+        [pscustomobject]@{ Ok = $ok; Match = $m }
+    } -TimeoutMs $TimeoutMs -IntervalMs 140
+}
+
+function Assert-PrepareStatus([string]$ShotPath, [string]$Expected, [string]$Name) {
+    $ocr = Get-StatusBarTextOcr $ShotPath
+    Assert-True (Test-OcrApproxFragment $ocr $Expected 0.25) $Name ("ocr='" + $ocr + "'")
+}
+
+$script:PrepareFakeEngineCs = @'
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+static class FakePrepareEngine
+{
+    static int Main(string[] args)
+    {
+        string dir = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+        string modeFile = Path.Combine(dir, "mode.txt");
+        string mode = File.Exists(modeFile) ? File.ReadAllText(modeFile).Trim().ToLowerInvariant() : "quick";
+        if (args.Length > 0 && args[0] == "--child") { Thread.Sleep(120000); return 0; }
+        // ShaderHeap.Query runs `<engine> nvprofile --check` on the Home page; a real engine exits immediately.
+        if (args.Length > 0 && args[0] == "nvprofile") { Console.WriteLine("nvprofile: not set"); return 4; }
+        try { File.AppendAllText(Path.Combine(dir, "runs.log"), DateTime.Now.ToString("HH:mm:ss.fff") + " pid=" + Process.GetCurrentProcess().Id + " args=" + string.Join(" ", args) + "\r\n"); } catch { }
+        var sb = new StringBuilder();
+        sb.AppendLine("cwd=" + Environment.CurrentDirectory);
+        foreach (var a in args) sb.AppendLine("arg=" + a);
+        var env = Environment.GetEnvironmentVariables();
+        var keys = new List<string>();
+        foreach (DictionaryEntry e in env) keys.Add((string)e.Key);
+        keys.Sort(StringComparer.Ordinal);
+        foreach (var k in keys) sb.AppendLine("env=" + k + "=" + (string)env[k]);
+        File.WriteAllText(Path.Combine(dir, "invoke.log"), sb.ToString(), new UTF8Encoding(false));
+        if (mode == "tree")
+        {
+            string self = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            var psi = new ProcessStartInfo { FileName = self, Arguments = "--child", UseShellExecute = false, CreateNoWindow = true };
+            var child = Process.Start(psi);
+            File.WriteAllText(Path.Combine(dir, "pids.log"), "main=" + Process.GetCurrentProcess().Id + "\r\nchild=" + child.Id + "\r\n");
+            Thread.Sleep(120000);
+            return 0;
+        }
+        if (mode == "progress")
+        {
+            Console.WriteLine("precompile: 12 recipes listed, 12 chosen, 0 already compiled, 12 to compile, 0 without shaders");
+            Thread.Sleep(350);
+            Console.WriteLine("precompile: translated 12 of 12 shaders");
+            Thread.Sleep(350);
+            for (int i = 1; i <= 12; i++)
+            {
+                Console.WriteLine("precompile: " + i + "/12 compiled, " + i + " made, 0 faulty, 2.5/s");
+                Console.Out.Flush();
+                Thread.Sleep((i == 4 || i == 8) ? 1400 : 120);
+            }
+            Console.WriteLine("precompile: compiled=12 made=12 skipped_warm=0 faulty_skipped=0 wall_s=0.8 rate_per_s=2.5");
+            return 0;
+        }
+        Console.WriteLine("precompile: skipped (no created-pipelines.bin in test)");
+        return 0;
+    }
+}
+'@
+
+function New-FakePrepareEngine([string]$Root, [string]$Mode) {
+    $null = New-Item -ItemType Directory -Force -Path $Root
+    $csc64 = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $csc32 = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+    $csc = if (Test-Path -LiteralPath $csc64) { $csc64 } elseif (Test-Path -LiteralPath $csc32) { $csc32 } else { throw 'csc.exe not found for fake prepare engine' }
+    $src = Join-Path $Root 'fake-prepare-engine.cs'
+    $exe = Join-Path $Root 'SuspicionVI.exe'
+    [System.IO.File]::WriteAllText($src, $script:PrepareFakeEngineCs, (New-Object System.Text.UTF8Encoding($false)))
+    $out = & $csc /nologo /target:exe "/out:$exe" $src 2>&1
+    if ($LASTEXITCODE -ne 0) { throw ("fake prepare engine compile failed: " + (@($out | ForEach-Object { [string]$_ }) -join ' ')) }
+    Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue
+    [System.IO.File]::WriteAllText((Join-Path $Root 'mode.txt'), $Mode, (New-Object System.Text.UTF8Encoding($false)))
+    return $exe
+}
+
+function Read-PrepareInvokeLog([string]$Path) {
+    $text = Read-TextRetry $Path
+    if ($null -eq $text) { return $null }
+    $argsList = @(); $envMap = @{}; $cwd = ''
+    foreach ($line in ($text -split "`r?`n")) {
+        if ($line.StartsWith('cwd=')) { $cwd = $line.Substring(4) }
+        elseif ($line.StartsWith('arg=')) { $argsList += $line.Substring(4) }
+        elseif ($line.StartsWith('env=')) {
+            $kv = $line.Substring(4)
+            $eq = $kv.IndexOf('=')
+            if ($eq -gt 0) { $envMap[$kv.Substring(0, $eq)] = $kv.Substring($eq + 1) }
+        }
+    }
+    return [pscustomobject]@{ Cwd = $cwd; Args = $argsList; Env = $envMap; Raw = $text }
+}
+
+function Reset-PrepareStore([string]$StoreRoot) {
+    Reset-Store -Root $StoreRoot -LastPage 'home' -Static
+    Set-LauncherJson $StoreRoot @{ SeedCache = $false; EngineMode = 'classic' }
+}
+function Invoke-PrepareShaders {
+    Write-Host '--- scenario: prepare-shaders ---'
+    $em = [string][char]0x2014
+    $el = [string][char]0x2026
+    $base = Split-Path $Store -Parent
+    $nativeRoot = Join-Path $base 'ps-native-root'
+    $seedMissing = Join-Path $base 'ps-no-seed-source'
+    $realEngine = Join-Path (Split-Path $Exe -Parent) 'SuspicionVI.exe'
+    $fakeProgressRoot = Join-Path $base 'ps-fake-progress'
+    $fakeTreeRoot = Join-Path $base 'ps-fake-tree'
+    $parkX = 800; $parkY = 620
+    $idleCap = 'Warms the shader pipeline cache.'
+    $nativeCap1 = 'Native prepares shaders'
+    $nativeCap2 = ('automatically ' + $em + ' Play shows progress.')
+    $skipCap1 = ('No pipeline catalog yet ' + $em + ' run the game')
+    $skipCap2 = 'once.'
+    $failCap1 = ('Prepare Shaders failed ' + $em + ' see status')
+    $failCap2 = 'bar.'
+    $cancelCap = ('Cancelled ' + $em + ' run again to resume.')
+    $trCap = ('Translating shaders' + $el + ' ' + $em + ' click to cancel')
+    $doneCap = 'Prepared 12 pipelines in 0.8s.'
+    $idleCapWrong = 'Shaders already prepared (12 warm).'
+
+    Write-NativeRootSeed $nativeRoot 'full'
+    $fakeCode = $null
+    try {
+        $null = New-FakePrepareEngine $fakeProgressRoot 'progress'
+        $null = New-FakePrepareEngine $fakeTreeRoot 'tree'
+        $fakeCode = 'ok'
+    } catch { $fakeCode = $_.Exception.Message }
+    Assert-True ($fakeCode -eq 'ok') 'prepare-shaders: fake engine compiles (progress + tree)' ("err=$fakeCode")
+
+    # ---- 1. Hang stub: idle geometry/caption, hover, Native disabled, 1240x850, guards, cancel ----
+    $proc = $null
+    try {
+        Reset-PrepareStore $Store
+        $envHang = @{
+            SUSPICION_ENGINE = $realEngine
+            SUSPICION_NATIVE_ROOT = $nativeRoot
+            SUSPICION_SEED_CACHE_FROM = $seedMissing
+            SUSPICION_PRECOMPILE_STUB = 'hang'
+        }
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv $envHang
+        if ($null -eq $proc) { Fail 'prepare-shaders: launcher starts (hang stub)' 'no main window within 20s' }
+        else {
+            Pass 'prepare-shaders: launcher starts (hang stub)'
+            $jsonPath = Join-Path $Store 'config\launcher.json'
+            Start-Sleep -Milliseconds 650
+            $hoverDrive = Test-PrepareHoverDrive $proc.Shell 360 358
+            if (-not $hoverDrive) { Write-Host 'SKIP prepare-shaders: real-cursor hover unavailable on this desktop (SetCursorPos failed); hover-only assertions skipped' }
+            Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 300
+
+            $g1360 = Get-PrepareShadersGeometry 1360 880
+            Assert-True (($proc.ClientW -eq 1360) -and ($proc.ClientH -eq 880)) 'prepare-shaders: shell client is 1360x880' "client=$($proc.ClientW)x$($proc.ClientH)"
+            $rectOk = ($g1360.Button.X -eq 276) -and ($g1360.Button.Y -eq 344) -and ($g1360.Button.W -eq 168) -and ($g1360.Button.H -eq 28) -and ($g1360.Button.Cx -eq 360) -and ($g1360.Button.Cy -eq 358)
+            Assert-True $rectOk 'prepare-shaders: geometry home:prepare-shaders rect is (276,344,168,28) center (360,358)' ("rect=$($g1360.Button.X),$($g1360.Button.Y),$($g1360.Button.W),$($g1360.Button.H) c=$($g1360.Button.Cx),$($g1360.Button.Cy)")
+            Assert-True ($g1360.NoOverlap -and ($g1360.GapButtonPlay -ge 10) -and ($g1360.GapButtonState -ge 12)) 'prepare-shaders: 1360x880 button/caption clear PLAY (gap 10), stateLine (12) and hero row' ("gapPlay=$($g1360.GapButtonPlay) gapState=$($g1360.GapButtonState) noOverlap=$($g1360.NoOverlap)")
+
+            $shotIdle = Save-Shot $proc.Main 'prepare-shaders-01-idle-1360x880.png'
+            Assert-True ($shotIdle.Colors -gt 8) 'prepare-shaders: Classic Home paints at 1360x880' "colors=$($shotIdle.Colors)"
+            Assert-PrepareCaption $shotIdle.Path $idleCap $idleCapWrong 'prepare-shaders: Classic idle caption reads "Warms the shader pipeline cache."'
+            Assert-PrepareLabel $shotIdle.Path 'Prepare Shaders' 'Preparing Shaders' 'prepare-shaders: Classic idle button label reads "Prepare Shaders"'
+            $jIdle = Read-JsonRetry $jsonPath
+            Assert-True (($null -ne $jIdle) -and ($jIdle.EngineMode -eq 'classic') -and (-not [bool]$jIdle.SeedCache)) 'prepare-shaders: fixture holds EngineMode=classic and SeedCache=false' ("mode=$($jIdle.EngineMode) seed=$($jIdle.SeedCache)")
+
+            # hover glow on enabled idle button (needs a real cursor; hidden desktop cannot move one)
+            if ($hoverDrive) {
+                Move-PreparePointer $proc.Shell 360 358; Start-Sleep -Milliseconds 420
+                $shotHover = Save-Shot $proc.Main 'prepare-shaders-02-hover-idle.png'
+                $hoverDiff = Get-ShotRectDiffCount $shotIdle.Path $shotHover.Path 270 338 450 376 20
+                Assert-True ($hoverDiff -gt 30) 'prepare-shaders: enabled button shows hover glow (button rect repaints on hover)' "diff=$hoverDiff"
+                Assert-PrepareLabel $shotHover.Path 'Prepare Shaders' 'Preparing Shaders' 'prepare-shaders: hovered idle button label stays "Prepare Shaders"'
+                Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 300
+            } else {
+                Save-Shot $proc.Main 'prepare-shaders-02-idle-parked.png' | Out-Null
+            }
+
+            # Native mode: disabled + native caption + dead click + no hover
+            Click-At $proc.Shell 319.5 302
+            $okNat = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
+            Assert-True $okNat 'prepare-shaders: Native switch (319.5,302) sets EngineMode=native'
+            Start-Sleep -Milliseconds 450
+            Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 300
+            $shotNat = Save-Shot $proc.Main 'prepare-shaders-03-native-disabled.png'
+            Assert-PrepareCaption $shotNat.Path $nativeCap1 $failCap1 'prepare-shaders: Native caption line 1 reads "Native prepares shaders"' 1
+            Assert-PrepareCaption $shotNat.Path $nativeCap2 $failCap2 'prepare-shaders: Native caption line 2 reads "automatically - Play shows progress."' 2
+            Assert-PrepareLabel $shotNat.Path 'Prepare Shaders' 'Preparing Shaders' 'prepare-shaders: Native button still draws label (disabled muted)' -Threshold 40
+            if ($hoverDrive) {
+                Move-PreparePointer $proc.Shell 360 358; Start-Sleep -Milliseconds 420
+                $shotNatHover = Save-Shot $proc.Main 'prepare-shaders-04-native-hover.png'
+                $natHoverDiff = Get-ShotRectDiffCount $shotNat.Path $shotNatHover.Path 270 338 450 376 20
+                Assert-True ($natHoverDiff -le 15) 'prepare-shaders: disabled Native button shows no hover glow' "diff=$natHoverDiff"
+            }
+            Click-At $proc.Shell 360 358; Start-Sleep -Milliseconds 500
+            $jNatClick = Read-JsonRetry $jsonPath
+            $natDead = ($null -ne $jNatClick) -and ($jNatClick.EngineMode -eq 'native') -and ($jNatClick.LastPage -eq 'home') -and ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) -and (Test-Alive $proc)
+            Assert-True $natDead 'prepare-shaders: clicking Prepare Shaders in Native is dead (no modal, no state change)' ("mode=$($jNatClick.EngineMode) page=$($jNatClick.LastPage)")
+            Click-At $proc.Shell 400.5 302
+            $okCls = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
+            Assert-True $okCls 'prepare-shaders: Classic switch (400.5,302) restores EngineMode=classic'
+            Start-Sleep -Milliseconds 400
+
+            # 1240x850: same geometry, caption and label
+            [SClick]::SetWindowPos($proc.Main, [IntPtr]::Zero, 40, 30, 1240, 850, 0x0014) | Out-Null
+            Start-Sleep -Milliseconds 700
+            $crMin = New-Object SClick+RECT
+            [SClick]::GetClientRect($proc.Shell, [ref]$crMin) | Out-Null
+            $cwMin = $crMin.R - $crMin.L; $chMin = $crMin.B - $crMin.T
+            Assert-True (($cwMin -eq 1240) -and ($chMin -eq 850)) 'prepare-shaders: window resizes to 1240x850' "client=${cwMin}x${chMin}"
+            $g1240 = Get-PrepareShadersGeometry 1240 850
+            Assert-True ($g1240.NoOverlap -and ($g1240.LivePanelX -eq 868) -and ($g1240.Button.Right -lt $g1240.LivePanelX)) 'prepare-shaders: 1240x850 geometry keeps button/caption clear of live panel (x=868)' ("liveX=$($g1240.LivePanelX) noOverlap=$($g1240.NoOverlap)")
+            Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 300
+            $shotMin = Save-Shot $proc.Main 'prepare-shaders-05-idle-1240x850.png'
+            Assert-PrepareCaption $shotMin.Path $idleCap $idleCapWrong 'prepare-shaders: 1240x850 Classic idle caption intact'
+            Assert-PrepareLabel $shotMin.Path 'Prepare Shaders' 'Preparing Shaders' 'prepare-shaders: 1240x850 idle button label intact'
+            [SClick]::SetWindowPos($proc.Main, [IntPtr]::Zero, 40, 30, 1360, 880, 0x0014) | Out-Null
+            Start-Sleep -Milliseconds 700
+            Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 250
+
+            # click Prepare Shaders -> hang (Translating)
+            Click-At $proc.Shell 360 358
+            $probeTr = Wait-PrepareCaption $proc.Main 'prepare-shaders-06-translating.png' $trCap '' 0 4000
+            Assert-True $probeTr.Ok 'prepare-shaders: hang stub click shows Translating caption with click-to-cancel' ("iou=$($probeTr.Value.Match.ExpectedIou)")
+            Start-Sleep -Milliseconds 200
+            Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 350
+            $shotParked = Save-Shot $proc.Main 'prepare-shaders-06b-translating-parked.png'
+            Assert-PrepareCaption $shotParked.Path $trCap '' 'prepare-shaders: Translating caption persists while preparing'
+            Assert-PrepareLabel $shotParked.Path ('Preparing Shaders' + $el) 'Cancel' 'prepare-shaders: parked preparing button label reads "Preparing Shaders..."' -Bold
+            Assert-PrepareStatus $shotParked.Path ('Preparing shaders ' + $em + ' translating shaders...') 'prepare-shaders: Translating status bar copy'
+            if ($hoverDrive) {
+                Move-PreparePointer $proc.Shell 360 358; Start-Sleep -Milliseconds 260
+                $shotTrHover = Save-Shot $proc.Main 'prepare-shaders-07-hover-cancel.png'
+                Assert-PrepareLabel $shotTrHover.Path 'Cancel' ('Preparing Shaders' + $el) 'prepare-shaders: hover while preparing switches label to "Cancel"' -Bold
+                $cancelHoverDiff = Get-ShotRectDiffCount $shotParked.Path $shotTrHover.Path 270 338 450 376 20
+                Assert-True ($cancelHoverDiff -gt 15) 'prepare-shaders: hover while preparing changes border/label (cancel affordance)' "diff=$cancelHoverDiff"
+                Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 350
+                $shotTrBack = Save-Shot $proc.Main 'prepare-shaders-07b-translating-back.png'
+                Assert-PrepareLabel $shotTrBack.Path ('Preparing Shaders' + $el) 'Cancel' 'prepare-shaders: label returns to "Preparing Shaders..." when pointer leaves' -Bold
+            } else {
+                Write-Host 'SKIP prepare-shaders: hover-while-preparing Cancel label/border and return (no cursor on hidden desktop)'
+            }
+
+            # inert guards: Benchmark and Native switch while preparing
+            Click-At $proc.Shell 789 323; Start-Sleep -Milliseconds 450
+            $jAfterBench = Read-JsonRetry $jsonPath
+            $benchInert = ($null -ne $jAfterBench) -and ($jAfterBench.LastPage -eq 'home') -and ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero)
+            Assert-True $benchInert 'prepare-shaders: Benchmark click while preparing is inert (LastPage=home, no dialog)' ("page=$($jAfterBench.LastPage)")
+            Click-At $proc.Shell 319.5 302; Start-Sleep -Milliseconds 450
+            $jAfterNat = Read-JsonRetry $jsonPath
+            Assert-True (($null -ne $jAfterNat) -and ($jAfterNat.EngineMode -eq 'classic') -and (Test-Alive $proc)) 'prepare-shaders: Native switch while preparing is inert (EngineMode stays classic)' ("mode=$($jAfterNat.EngineMode)")
+            Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 250
+            $shotStillTr = Save-Shot $proc.Main 'prepare-shaders-07c-still-translating.png'
+            Assert-PrepareCaption $shotStillTr.Path $trCap '' 'prepare-shaders: still Translating after inert guard clicks'
+
+            # cancel: click button again at center
+            Click-At $proc.Shell 360 358
+            $probeCancel = Wait-PrepareCaption $proc.Main 'prepare-shaders-08-cancelled.png' $cancelCap '' 0 4000
+            Assert-True $probeCancel.Ok 'prepare-shaders: clicking during hang cancels (Cancelled caption)' ("iou=$($probeCancel.Value.Match.ExpectedIou)")
+            Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 350
+            $shotCancel = Save-Shot $proc.Main 'prepare-shaders-08b-cancelled-parked.png'
+            Assert-PrepareCaption $shotCancel.Path $cancelCap '' 'prepare-shaders: cancelled caption reads "Cancelled - run again to resume."'
+            Assert-PrepareStatus $shotCancel.Path ('Prepare Shaders cancelled ' + $em + ' run again to resume.') 'prepare-shaders: cancelled status bar copy'
+            Assert-PrepareLabel $shotCancel.Path 'Prepare Shaders' ('Preparing Shaders' + $el) 'prepare-shaders: button returns to idle label after cancel'
+            if ($hoverDrive) {
+                Move-PreparePointer $proc.Shell 360 358; Start-Sleep -Milliseconds 420
+                $shotCancelHover = Save-Shot $proc.Main 'prepare-shaders-08c-cancelled-hover.png'
+                $reHoverDiff = Get-ShotRectDiffCount $shotCancel.Path $shotCancelHover.Path 270 338 450 376 20
+                Assert-True ($reHoverDiff -gt 15) 'prepare-shaders: button is re-enabled after cancel (hover glow returns)' "diff=$reHoverDiff"
+            }
+            $cancelDialog = [SClick]::FindDialog([uint32]$proc.Pid)
+            Assert-True ($cancelDialog -eq [IntPtr]::Zero) 'prepare-shaders: cancel path shows no modal dialog' ("dialog=$cancelDialog")
+            $envProcOk = (Test-Alive $proc)
+            Assert-True $envProcOk 'prepare-shaders: launcher stays responsive/alive after cancel'
+        }
+    } catch {
+        Fail 'prepare-shaders: section 1 (hang/native/cancel) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+    }
+
+    # ---- 2. Done stub: click -> progress -> Done caption/status, re-enabled, no dialog ----
+    try {
+        Reset-PrepareStore $Store
+        $envDone = @{
+            SUSPICION_ENGINE = $realEngine
+            SUSPICION_NATIVE_ROOT = $nativeRoot
+            SUSPICION_SEED_CACHE_FROM = $seedMissing
+            SUSPICION_PRECOMPILE_STUB = 'done'
+        }
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv $envDone
+        if ($null -eq $proc) { Fail 'prepare-shaders: launcher starts (done stub)' 'no main window within 20s' }
+        else {
+            Pass 'prepare-shaders: launcher starts (done stub)'
+            Start-Sleep -Milliseconds 600
+            Move-PreparePointer $proc.Shell 360 358; Start-Sleep -Milliseconds 150
+            Click-At $proc.Shell 360 358
+            Start-Sleep -Milliseconds 70
+            $shotMid = Save-Shot $proc.Main 'prepare-shaders-09-done-mid.png'
+            Assert-True ($shotMid.Colors -gt 8) 'prepare-shaders: mid-progress shot captured during done stub' "colors=$($shotMid.Colors)"
+            $probeDone = Wait-PrepareCaption $proc.Main 'prepare-shaders-09b-done.png' $doneCap $idleCapWrong 0 5000
+            Assert-True $probeDone.Ok 'prepare-shaders: done stub ends with caption "Prepared 12 pipelines in 0.8s."' ("iou=$($probeDone.Value.Match.ExpectedIou)")
+            Start-Sleep -Milliseconds 200
+            Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 300
+            $shotDone = Save-Shot $proc.Main 'prepare-shaders-09c-done-parked.png'
+            Assert-PrepareCaption $shotDone.Path $doneCap $idleCapWrong 'prepare-shaders: done caption persists when pointer parked'
+            Assert-PrepareStatus $shotDone.Path ('Shaders prepared ' + $em + ' 12 pipelines in 0.8s.') 'prepare-shaders: done status bar copy'
+            Assert-PrepareLabel $shotDone.Path 'Prepare Shaders' ('Preparing Shaders' + $el) 'prepare-shaders: button label returns to idle after done'
+            $doneDialog = [SClick]::FindDialog([uint32]$proc.Pid)
+            Assert-True ($doneDialog -eq [IntPtr]::Zero) 'prepare-shaders: done path shows no modal dialog' ("dialog=$doneDialog")
+        }
+    } catch {
+        Fail 'prepare-shaders: section 2 (done stub) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+    }
+
+    # ---- 3. Skip stub ----
+    $proc = $null
+    try {
+        Reset-PrepareStore $Store
+        $envSkip = @{
+            SUSPICION_ENGINE = $realEngine
+            SUSPICION_NATIVE_ROOT = $nativeRoot
+            SUSPICION_SEED_CACHE_FROM = $seedMissing
+            SUSPICION_PRECOMPILE_STUB = 'skip'
+        }
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv $envSkip
+        if ($null -eq $proc) { Fail 'prepare-shaders: launcher starts (skip stub)' 'no main window within 20s' }
+        else {
+            Pass 'prepare-shaders: launcher starts (skip stub)'
+            Start-Sleep -Milliseconds 600
+            Click-At $proc.Shell 360 358
+            $probeSkip = Wait-PrepareCaption $proc.Main 'prepare-shaders-10-skip.png' $skipCap1 $failCap1 1 4000
+            Assert-True $probeSkip.Ok 'prepare-shaders: skip stub caption line 1 reads "No pipeline catalog yet - run the game"' ("iou=$($probeSkip.Value.Match.ExpectedIou)")
+            Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 250
+            $shotSkip = Save-Shot $proc.Main 'prepare-shaders-10b-skip-parked.png'
+            Assert-PrepareCaption $shotSkip.Path $skipCap1 $failCap1 'prepare-shaders: skip caption line 1 persists when parked' 1
+            Assert-PrepareCaption $shotSkip.Path $skipCap2 $failCap2 'prepare-shaders: skip caption line 2 reads "once."' 2
+            Assert-PrepareStatus $shotSkip.Path ('Shaders not prepared ' + $em + ' no pipeline catalog yet; the game builds it on first launch.') 'prepare-shaders: skip status bar copy'
+            $skipDialog = [SClick]::FindDialog([uint32]$proc.Pid)
+            Assert-True ($skipDialog -eq [IntPtr]::Zero) 'prepare-shaders: skip path shows no modal dialog' ("dialog=$skipDialog")
+            Assert-PrepareLabel $shotSkip.Path 'Prepare Shaders' ('Preparing Shaders' + $el) 'prepare-shaders: button re-enabled (idle label) after skip'
+        }
+    } catch {
+        Fail 'prepare-shaders: section 3 (skip stub) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+    }
+
+    # ---- 4. Fail stub ----
+    try {
+        Reset-PrepareStore $Store
+        $envFail = @{
+            SUSPICION_ENGINE = $realEngine
+            SUSPICION_NATIVE_ROOT = $nativeRoot
+            SUSPICION_SEED_CACHE_FROM = $seedMissing
+            SUSPICION_PRECOMPILE_STUB = 'fail'
+        }
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv $envFail
+        if ($null -eq $proc) { Fail 'prepare-shaders: launcher starts (fail stub)' 'no main window within 20s' }
+        else {
+            Pass 'prepare-shaders: launcher starts (fail stub)'
+            Start-Sleep -Milliseconds 600
+            Click-At $proc.Shell 360 358
+            $probeFail = Wait-PrepareCaption $proc.Main 'prepare-shaders-11-fail.png' $failCap1 $skipCap1 1 4000
+            Assert-True $probeFail.Ok 'prepare-shaders: fail stub caption line 1 reads "Prepare Shaders failed - see status"' ("iou=$($probeFail.Value.Match.ExpectedIou)")
+            Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 250
+            $shotFail = Save-Shot $proc.Main 'prepare-shaders-11b-fail-parked.png'
+            Assert-PrepareCaption $shotFail.Path $failCap1 $skipCap1 'prepare-shaders: fail caption line 1 persists when parked' 1
+            Assert-PrepareCaption $shotFail.Path $failCap2 $skipCap2 'prepare-shaders: fail caption line 2 reads "bar."' 2
+            Assert-PrepareStatus $shotFail.Path ('Prepare Shaders failed ' + $em + ' precompile: stub failure') 'prepare-shaders: fail status bar shows precompile error detail'
+            $failDialog = [SClick]::FindDialog([uint32]$proc.Pid)
+            Assert-True ($failDialog -eq [IntPtr]::Zero) 'prepare-shaders: fail path shows no modal dialog' ("dialog=$failDialog")
+            Assert-PrepareLabel $shotFail.Path 'Prepare Shaders' ('Preparing Shaders' + $el) 'prepare-shaders: button re-enabled (idle label) after fail'
+        }
+    } catch {
+        Fail 'prepare-shaders: section 4 (fail stub) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+    }
+
+    # ---- 5. Fake engine progress: percent label, progress track, hover Cancel, args/env identity ----
+    try {
+        if ($fakeCode -eq 'ok') {
+            Reset-PrepareStore $Store
+            $settingsDir = Join-Path $Store 'data\7952987A'
+            $null = New-Item -ItemType Directory -Force -Path $settingsDir
+            $settingsIni = Join-Path $settingsDir 'settings.ini'
+            [System.IO.File]::WriteAllText($settingsIni, "; fake seed`r`n[picture]`r`nframe_rate = 30`r`n", (New-Object System.Text.UTF8Encoding($false)))
+            $envProg = @{
+                SUSPICION_ENGINE = (Join-Path $fakeProgressRoot 'SuspicionVI.exe')
+                SUSPICION_NATIVE_ROOT = $nativeRoot
+                SUSPICION_SEED_CACHE_FROM = $seedMissing
+                SUSPICION_PRECOMPILE_STUB = ''
+                SUSPECT_LEAK = 'leak1'
+                VISE_LEAK = 'leak2'
+                VICTORY_LEAK = 'leak3'
+                SUSPECT_PACKFILE_CACHE = 'C:\leak-packfile'
+                SUSPECT_PIPELINE_CACHE_DIR = 'C:\leak-pipeline'
+                SUSPICION_SEASON = 'winter'
+            }
+            $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv $envProg
+            if ($null -eq $proc) { Fail 'prepare-shaders: launcher starts (fake progress engine)' 'no main window within 20s' }
+            else {
+                Pass 'prepare-shaders: launcher starts (fake progress engine)'
+                Start-Sleep -Milliseconds 650
+                $hoverDrive5 = Test-PrepareHoverDrive $proc.Shell 360 358
+                Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 250
+                $shotFakeIdle = Save-Shot $proc.Main 'prepare-shaders-12-fake-idle.png'
+                Click-At $proc.Shell 360 358
+                $cap4 = ('Compiling pipelines 4/12 ' + $em + ' click to cancel')
+                $probe4 = Wait-PrepareCaption $proc.Main 'prepare-shaders-12b-progress-4of12.png' $cap4 $trCap 0 15000
+                Assert-True $probe4.Ok 'prepare-shaders: fake engine reaches progress caption "Compiling pipelines 4/12 - click to cancel"' ("iou=$($probe4.Value.Match.ExpectedIou)")
+                if ($probe4.Ok) {
+                    Assert-PrepareLabel $probe4.Shot.Path 'Preparing Shaders 33%' 'Cancel' 'prepare-shaders: progress label reads "Preparing Shaders 33%"' -Bold
+                    Assert-PrepareStatus $probe4.Shot.Path ('Preparing shaders ' + $em + ' compiling pipelines 4/12 (2.5/s)') 'prepare-shaders: compiling status bar includes D/T and rate'
+                    $trackDiff = Get-ShotRectDiffCount $shotFakeIdle.Path $probe4.Shot.Path 277 367 443 369 24
+                    Assert-True ($trackDiff -gt 25) 'prepare-shaders: progress track paints accent fill at 33%' "diff=$trackDiff"
+                }
+                if ($hoverDrive5) {
+                    Move-PreparePointer $proc.Shell 360 358; Start-Sleep -Milliseconds 320
+                    $shotProgHover = Save-Shot $proc.Main 'prepare-shaders-13-progress-hover-cancel.png'
+                    Assert-PrepareLabel $shotProgHover.Path 'Cancel' ('Preparing Shaders 33%') 'prepare-shaders: hover during compile switches label to "Cancel"' -Bold
+                } else {
+                    Write-Host 'SKIP prepare-shaders: hover during compile Cancel label (no cursor on hidden desktop)'
+                }
+                Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 200
+                $probeFakeDone = Wait-PrepareCaption $proc.Main 'prepare-shaders-14-fake-done.png' $doneCap $idleCapWrong 0 20000
+                Assert-True $probeFakeDone.Ok 'prepare-shaders: fake engine completes with "Prepared 12 pipelines in 0.8s."' ("iou=$($probeFakeDone.Value.Match.ExpectedIou)")
+                Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 200
+                $shotFakeDone = Save-Shot $proc.Main 'prepare-shaders-14b-fake-done-parked.png'
+                Assert-PrepareStatus $shotFakeDone.Path ('Shaders prepared ' + $em + ' 12 pipelines in 0.8s.') 'prepare-shaders: fake engine done status copy'
+                $fakeDialog = [SClick]::FindDialog([uint32]$proc.Pid)
+                Assert-True ($fakeDialog -eq [IntPtr]::Zero) 'prepare-shaders: fake engine run shows no modal dialog' ("dialog=$fakeDialog")
+
+                $invokePath = Join-Path $fakeProgressRoot 'invoke.log'
+                $invLog = $null
+                for ($i = 0; $i -lt 25 -and $null -eq $invLog; $i++) { $invLog = Read-PrepareInvokeLog $invokePath; if ($null -eq $invLog) { Start-Sleep -Milliseconds 100 } }
+                Assert-True ($null -ne $invLog) 'prepare-shaders: fake engine wrote invoke.log'
+                if ($null -ne $invLog) {
+                    $expArgs = @('precompile', '--cache-dir', (Join-Path $Store 'cache'), '--skip-missing-catalog', '--settings', $settingsIni)
+                    $argsOk = (($invLog.Args -join '|') -ieq ($expArgs -join '|'))
+                    Assert-True $argsOk 'prepare-shaders: args are precompile --cache-dir <store>\cache --skip-missing-catalog --settings <store>\data\7952987A\settings.ini' ("args=" + ($invLog.Args -join ' '))
+                    $forbidden = @($invLog.Args | Where-Object { $_ -in @('--title-dir','--config','--console','--limit','--tier','--procs','--threads') })
+                    Assert-True ($forbidden.Count -eq 0) 'prepare-shaders: args carry no --title-dir/--config/--console/--limit/--tier/--procs/--threads' ("forbidden=" + ($forbidden -join ','))
+                    $cwdOk = ($invLog.Cwd.TrimEnd('\') -ieq $fakeProgressRoot.TrimEnd('\'))
+                    Assert-True $cwdOk 'prepare-shaders: engine working directory is the engine directory' ("cwd=$($invLog.Cwd)")
+                    $e = $invLog.Env
+                    $cacheOk = $e.ContainsKey('SUSPECT_CACHE_DIR') -and ($e['SUSPECT_CACHE_DIR'] -ieq (Join-Path $Store 'cache'))
+                    $dataOk = $e.ContainsKey('SUSPECT_DATA_DIR') -and ($e['SUSPECT_DATA_DIR'] -ieq (Join-Path $Store 'data'))
+                    $modsOk = $e.ContainsKey('SUSPECT_MODS_DIR') -and ($e['SUSPECT_MODS_DIR'] -ieq (Join-Path $Store 'mods')) -and (-not $e.ContainsKey('SUSPECT_NO_MODS'))
+                    Assert-True ($cacheOk -and $dataOk -and $modsOk) 'prepare-shaders: engine env carries store cache/data dirs and mods mirror' ("cache=$($e['SUSPECT_CACHE_DIR']) data=$($e['SUSPECT_DATA_DIR']) mods=$($e['SUSPECT_MODS_DIR']) noMods=$($e.ContainsKey('SUSPECT_NO_MODS'))")
+                    $stripped = @($e.Keys | Where-Object { $_ -match '^(SUSPECT_LEAK|VISE_|VICTORY_|SUSPICION_|MIMALLOC_)' -or $_ -in @('SUSPECT_PACKFILE_CACHE','SUSPECT_PIPELINE_CACHE_DIR') })
+                    Assert-True ($stripped.Count -eq 0) 'prepare-shaders: inherited SUSPECT_/VISE_/VICTORY_/SUSPICION_/MIMALLOC and cache env are stripped' ("leaked=" + ($stripped -join ','))
+                    $playExtras = @($e.Keys | Where-Object { $_ -in @('SUSPECT_SCREENSHOTS','SUSPECT_BUG_REPORTS','SUSPECT_FRAME_TIMES','SUSPECT_HOST_NAME','SUSPECT_HOST_NAME_HOLD') })
+                    Assert-True ($playExtras.Count -eq 0) 'prepare-shaders: precompile env omits Play-only extras (screenshots/bug reports/frame times/host name)' ("extras=" + ($playExtras -join ','))
+                }
+            }
+        }
+    } catch {
+        Fail 'prepare-shaders: section 5 (fake progress engine) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+    }
+
+    # ---- 6. Fake engine tree: WM_CLOSE during prepare kills launcher + child tree, no --settings without settings.ini ----
+    try {
+        if ($fakeCode -eq 'ok') {
+            Reset-PrepareStore $Store
+            $envTree = @{
+                SUSPICION_ENGINE = (Join-Path $fakeTreeRoot 'SuspicionVI.exe')
+                SUSPICION_NATIVE_ROOT = $nativeRoot
+                SUSPICION_SEED_CACHE_FROM = $seedMissing
+                SUSPICION_PRECOMPILE_STUB = ''
+            }
+            $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv $envTree
+            if ($null -eq $proc) { Fail 'prepare-shaders: launcher starts (fake tree engine)' 'no main window within 20s' }
+            else {
+                Pass 'prepare-shaders: launcher starts (fake tree engine)'
+                Start-Sleep -Milliseconds 650
+                Click-At $proc.Shell 360 358
+                $probeTreeTr = Wait-PrepareCaption $proc.Main 'prepare-shaders-15-tree-translating.png' $trCap '' 0 5000
+                Assert-True $probeTreeTr.Ok 'prepare-shaders: fake tree engine reaches Translating caption'
+
+                $pidsPath = Join-Path $fakeTreeRoot 'pids.log'
+                $pidsText = $null
+                for ($i = 0; $i -lt 30 -and $null -eq $pidsText; $i++) {
+                    $pidsText = Read-TextRetry $pidsPath
+                    if ($null -eq $pidsText) { Start-Sleep -Milliseconds 100 }
+                }
+                $mainPid = 0; $childPid = 0
+                if ($pidsText) {
+                    foreach ($line in ($pidsText -split "`r?`n")) {
+                        if ($line -match '^main=(\d+)$') { $mainPid = [int]$Matches[1] }
+                        elseif ($line -match '^child=(\d+)$') { $childPid = [int]$Matches[1] }
+                    }
+                }
+                Assert-True (($mainPid -gt 0) -and ($childPid -gt 0) -and (Test-ProcessAliveById $mainPid) -and (Test-ProcessAliveById $childPid)) 'prepare-shaders: fake engine parent and child are running while preparing' ("main=$mainPid child=$childPid")
+                $invTreePath = Join-Path $fakeTreeRoot 'invoke.log'
+                $invTree = $null
+                for ($i = 0; $i -lt 20 -and $null -eq $invTree; $i++) { $invTree = Read-PrepareInvokeLog $invTreePath; if ($null -eq $invTree) { Start-Sleep -Milliseconds 100 } }
+                if ($invTree) {
+                    $expTreeArgs = @('precompile', '--cache-dir', (Join-Path $Store 'cache'), '--skip-missing-catalog')
+                    Assert-True (($invTree.Args -join '|') -ieq ($expTreeArgs -join '|')) 'prepare-shaders: no settings.ini means args omit --settings' ("args=" + ($invTree.Args -join ' '))
+                } else { Fail 'prepare-shaders: fake tree engine wrote invoke.log' 'log missing' }
+
+                [SClick]::PostMessage($proc.Main, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+                $closeSw = [System.Diagnostics.Stopwatch]::StartNew()
+                $launcherExited = $false
+                while ($closeSw.ElapsedMilliseconds -lt 10000) {
+                    try { $launcherExited = $proc.Process.HasExited } catch { $launcherExited = $true }
+                    if ($launcherExited) { break }
+                    Start-Sleep -Milliseconds 150
+                }
+                Assert-True $launcherExited 'prepare-shaders: WM_CLOSE during prepare exits the launcher promptly' 'still running after 10s'
+                $goneSw = [System.Diagnostics.Stopwatch]::StartNew()
+                $mainAlive = $true; $childAlive = $true
+                while ($goneSw.ElapsedMilliseconds -lt 6000) {
+                    $mainAlive = Test-ProcessAliveById $mainPid
+                    $childAlive = Test-ProcessAliveById $childPid
+                    if ((-not $mainAlive) -and (-not $childAlive)) { break }
+                    Start-Sleep -Milliseconds 150
+                }
+                Assert-True (-not $mainAlive) 'prepare-shaders: close during prepare kills the engine parent process' ("pid=$mainPid")
+                Assert-True (-not $childAlive) 'prepare-shaders: close during prepare kills the engine child process tree' ("pid=$childPid")
+                Start-Sleep -Milliseconds 400
+                $treeLeak = @(Get-CimInstance Win32_Process -Filter "Name='SuspicionVI.exe'" -ErrorAction SilentlyContinue | Where-Object { ([string]$_.CommandLine).IndexOf($fakeTreeRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+                $runsTxt = Read-TextRetry (Join-Path $fakeTreeRoot 'runs.log')
+                $runsCount = if ($runsTxt) { @($runsTxt -split "`r?`n" | Where-Object { $_.Trim() }).Count } else { 0 }
+                Assert-True ($treeLeak.Count -eq 0) 'prepare-shaders: no fake tree engine process survives launcher close' ("leaked=" + (($treeLeak | ForEach-Object { $_.ProcessId }) -join ',') + " runs=" + $runsCount + " log=" + (($runsTxt -replace "`r?`n", '; ').Trim()))
+            }
+        }
+    } catch {
+        Fail 'prepare-shaders: section 6 (fake tree engine close) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+        try { Get-CimInstance Win32_Process -Filter "Name='SuspicionVI.exe'" -ErrorAction SilentlyContinue | Where-Object { ([string]$_.CommandLine).IndexOf($fakeTreeRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } catch { }
+    }
+
+    # ---- 7. Real process skip path on fresh temp store (empty cache, SeedCache=false, stub unset) ----
+    try {
+        Reset-PrepareStore $Store
+        $envReal = @{
+            SUSPICION_ENGINE = $realEngine
+            SUSPICION_NATIVE_ROOT = $nativeRoot
+            SUSPICION_SEED_CACHE_FROM = $seedMissing
+            SUSPICION_PRECOMPILE_STUB = ''
+        }
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv $envReal
+        if ($null -eq $proc) { Fail 'prepare-shaders: launcher starts (real engine skip)' 'no main window within 20s' }
+        else {
+            Pass 'prepare-shaders: launcher starts (real engine skip)'
+            Start-Sleep -Milliseconds 650
+            Click-At $proc.Shell 360 358
+            $probeReal = Wait-PrepareCaption $proc.Main 'prepare-shaders-16-real-skip.png' $skipCap1 $failCap1 1 20000
+            Assert-True $probeReal.Ok 'prepare-shaders: real SuspicionVI.exe skip reaches "No pipeline catalog yet - run the game"' ("iou=$($probeReal.Value.Match.ExpectedIou)")
+            Start-Sleep -Milliseconds 300
+            Move-PreparePointer $proc.Shell $parkX $parkY; Start-Sleep -Milliseconds 250
+            $shotReal = Save-Shot $proc.Main 'prepare-shaders-16b-real-skip-parked.png'
+            Assert-PrepareCaption $shotReal.Path $skipCap1 $failCap1 'prepare-shaders: real skip caption line 1 persists' 1
+            Assert-PrepareCaption $shotReal.Path $skipCap2 $failCap2 'prepare-shaders: real skip caption line 2 reads "once."' 2
+            Assert-PrepareStatus $shotReal.Path ('Shaders not prepared ' + $em + ' no pipeline catalog yet; the game builds it on first launch.') 'prepare-shaders: real skip status bar copy'
+            $cacheFiles = @(Get-ChildItem -LiteralPath (Join-Path $Store 'cache') -Recurse -File -ErrorAction SilentlyContinue)
+            Assert-True ($cacheFiles.Count -eq 0) 'prepare-shaders: real skip leaves the temp store cache empty (no GPU work)' ("files=$($cacheFiles.Count)")
+            $left = @()
+            try { $left = @(Get-CimInstance Win32_Process -Filter "Name='SuspicionVI.exe'" -ErrorAction SilentlyContinue | Where-Object { ([string]$_.CommandLine).IndexOf($Store, [StringComparison]::OrdinalIgnoreCase) -ge 0 }) } catch { }
+            Assert-True ($left.Count -eq 0) 'prepare-shaders: real precompile child exited (no SuspicionVI.exe left for the temp store)' ("leftover=$($left.Count)")
+            $realDialog = [SClick]::FindDialog([uint32]$proc.Pid)
+            Assert-True ($realDialog -eq [IntPtr]::Zero) 'prepare-shaders: real skip path shows no modal dialog' ("dialog=$realDialog")
+            Assert-True (Test-Alive $proc) 'prepare-shaders: launcher responsive after real skip'
+        }
+    } catch {
+        Fail 'prepare-shaders: section 7 (real engine skip) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+    }
+}
+
 # main
 # ---------------------------------------------------------------------------
 try {
@@ -5032,11 +6921,11 @@ try {
         }
     }
     if ($Scenario -contains 'all' -or $requested.Count -eq 0) {
-        $requested = @('mods-remove', 'nav', 'controls', 'models', 'extras', 'seasons', 'season-selector', 'scanner', 'music', 'music-account', 'preflight', 'sessions', 'log-digest', 'mods-conflicts', 'settings-backup', 'play-options')
+        $requested = @('mods-remove', 'nav', 'controls', 'models', 'extras', 'seasons', 'season-selector', 'scanner', 'music', 'music-account', 'preflight', 'sessions', 'log-digest', 'mods-conflicts', 'settings-backup', 'play-options', 'prepare-shaders')
     }
-    $valid = @('mods-remove', 'nav', 'controls', 'models', 'extras', 'seasons', 'season-selector', 'scanner', 'music', 'music-account', 'preflight', 'sessions', 'log-digest', 'mods-conflicts', 'settings-backup', 'play-options')
+    $valid = @('mods-remove', 'nav', 'controls', 'models', 'extras', 'seasons', 'season-selector', 'scanner', 'music', 'music-account', 'preflight', 'sessions', 'log-digest', 'mods-conflicts', 'settings-backup', 'play-options', 'prepare-shaders')
     foreach ($r in $requested) {
-        if ($valid -notcontains $r) { throw "Unknown scenario '$r'. Valid: all, mods-remove, nav, controls, models, extras, seasons, season-selector, scanner, music, music-account, preflight, sessions, log-digest, mods-conflicts, settings-backup, play-options" }
+        if ($valid -notcontains $r) { throw "Unknown scenario '$r'. Valid: all, mods-remove, nav, controls, models, extras, seasons, season-selector, scanner, music, music-account, preflight, sessions, log-digest, mods-conflicts, settings-backup, play-options, prepare-shaders" }
     }
 
     Write-Host "EXE   $Exe"
@@ -5062,6 +6951,7 @@ try {
             'mods-conflicts' { Invoke-ModsConflicts }
             'settings-backup' { Invoke-SettingsBackup }
             'play-options' { Invoke-PlayOptions }
+            'prepare-shaders' { Invoke-PrepareShaders }
         }
     }
 } catch {

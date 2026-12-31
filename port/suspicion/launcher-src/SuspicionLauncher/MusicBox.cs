@@ -19,8 +19,9 @@ internal sealed partial class ShellView
     private TextBox? _musicClientIdBox;
     private bool _musicDragging;
     private string? _musicUrlSeededSource;
-    private string? _musicClientIdSeeded;
     private bool _musicStartSeeded;
+    private bool _musicClientIdSeeded;
+    private bool _musicClientExpanded;
 
     public bool MusicBoxOpen => _musicOpen;
 
@@ -30,7 +31,7 @@ internal sealed partial class ShellView
     public void CancelMusicFieldEdit()
     {
         if (_musicClientIdBox?.Focused == true)
-            _musicClientIdBox.Text = _app.Music.SpotifyClientId ?? string.Empty;
+            _musicClientIdBox.Text = _app.Settings.SpotifyClientId ?? string.Empty;
         else if (_musicUrlBox?.Focused == true)
             _musicUrlBox.Text = _app.Music.ExternalUrl ?? string.Empty;
         else if (_musicStartBox?.Focused == true)
@@ -109,11 +110,11 @@ internal sealed partial class ShellView
             BackColor = Brand.Void,
             ForeColor = Brand.Text,
             MaxLength = 64,
-            PlaceholderText = "Spotify Client ID",
             Visible = false,
             TextAlign = HorizontalAlignment.Left,
             Font = Typo.NewFont(11.5f),
         };
+        _musicClientIdBox.PlaceholderText = "Spotify Client ID";
         _musicClientIdBox.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)
@@ -127,8 +128,22 @@ internal sealed partial class ShellView
                 CancelMusicFieldEdit();
             }
         };
-        _musicClientIdBox.TextChanged += (_, _) => Invalidate();
         Controls.Add(_musicClientIdBox);
+    }
+
+    private void CommitMusicClientId()
+    {
+        if (_musicClientIdBox is null)
+            return;
+        if (_app.Music.SaveSpotifyClientId(_musicClientIdBox.Text))
+            _musicClientIdBox.Text = _app.Settings.SpotifyClientId ?? string.Empty;
+        Refresh();
+    }
+
+    private void FocusMusicClientId()
+    {
+        FocusMusicField(_musicClientIdBox);
+        _musicClientIdBox?.Select(_musicClientIdBox.TextLength, 0);
     }
 
     private void CommitMusicUrl()
@@ -138,15 +153,6 @@ internal sealed partial class ShellView
         _app.Music.LoadExternal(_musicUrlBox.Text);
         if (!(_app.Music.StatusIsError && _app.Music.StatusText == MusicSources.RejectMessage))
             _musicUrlBox.Text = _app.Music.ExternalUrl ?? string.Empty;
-        Refresh();
-    }
-
-    private void CommitMusicClientId()
-    {
-        if (_musicClientIdBox is null)
-            return;
-        if (_app.Music.SaveSpotifyClientId(_musicClientIdBox.Text))
-            _musicClientIdBox.Text = _app.Music.SpotifyClientId ?? string.Empty;
         Refresh();
     }
 
@@ -161,8 +167,6 @@ internal sealed partial class ShellView
         _app.Activate();
         box.Focus();
     }
-
-    private void FocusMusicClientId() => FocusMusicField(_musicClientIdBox);
 
     private void CommitMusicStart()
     {
@@ -208,13 +212,13 @@ internal sealed partial class ShellView
             var showClient = _musicOpen && music.Source == MusicSourceKind.Spotify && _musicClientIdField.Width > 10;
             if (!showClient)
             {
-                _musicClientIdSeeded = null;
+                _musicClientIdSeeded = false;
                 _musicClientIdBox.Visible = false;
             }
             else
             {
-                ShowMusicChild(_musicClientIdBox, showClient, _musicClientIdField, 8f, () => music.SpotifyClientId ?? string.Empty,
-                    reseedUnfocused: false, ref _musicClientIdSeeded, "spotify");
+                ShowMusicChild(_musicClientIdBox, showClient, _musicClientIdField, 8f,
+                    () => _app.Settings.SpotifyClientId ?? string.Empty, reseedUnfocused: false, ref _musicClientIdSeeded);
             }
         }
     }
@@ -291,8 +295,8 @@ internal sealed partial class ShellView
         if (_musicClientIdBox is not null)
             _musicClientIdBox.Visible = false;
         _musicUrlSeededSource = null;
-        _musicClientIdSeeded = null;
         _musicStartSeeded = false;
+        _musicClientIdSeeded = false;
     }
 
     private void ToggleMusicBox()
@@ -304,6 +308,7 @@ internal sealed partial class ShellView
         }
         else
         {
+            _musicClientExpanded = false;
             _musicHits.Clear();
             HideMusicEditors();
         }
@@ -315,6 +320,7 @@ internal sealed partial class ShellView
         if (!_musicOpen)
             return;
         _musicOpen = false;
+        _musicClientExpanded = false;
         _musicHits.Clear();
         HideMusicEditors();
         RebuildHits();
@@ -419,9 +425,13 @@ internal sealed partial class ShellView
         var hasActions = !fixedSong && (!online || hasSong);
         var hasStatus = !string.IsNullOrEmpty(music.StatusText);
         var hasSpotify = spotify;
+        var spotifyState = music.SpotifyAccountState;
+        var spotifySource = music.SpotifyClientSource;
+        var showSpotifyCustom = spotify && SpotifyShowCustomField(spotifyState, spotifySource);
+        var spotifyCardH = showSpotifyCustom ? 166f : 130f;
         var ph = 14f + 22f + 34f
                + (online ? 38f : 0f)
-               + (hasSpotify ? 142f : 0f)
+               + (hasSpotify ? spotifyCardH + 8f : 0f)
                + (hasStatus ? 24f : 0f)
                + 74f + 56f + 50f
                + (hasVolume ? 34f : 0f)
@@ -479,6 +489,8 @@ internal sealed partial class ShellView
                 DrawMusicChip(g, new RectangleF(x + i * 95f, y, 89f, 26f), chipDefs[i].Item2, "music:src:" + MusicSources.Key(kind), source == kind, accent, () =>
                 {
                     Focus();
+                    if (_app.Music.Source != kind)
+                        _musicClientExpanded = false;
                     _app.Music.SelectSource(kind);
                     Refresh();
                 });
@@ -505,11 +517,11 @@ internal sealed partial class ShellView
                 y += 38;
             }
 
-            // ---- Spotify account card: Client ID entry, status pill, Connect / Disconnect (§1.2–§1.3) ----
+            // ---- Spotify account card: one-click Connect / Disconnect, optional own Client ID (§C2–§C5) ----
             if (hasSpotify)
             {
-                DrawSpotifyAccountCard(g, new RectangleF(panel.X + 14f, y, 288f, 134f));
-                y += 142;
+                DrawSpotifyAccountCard(g, new RectangleF(panel.X + 14f, y, 288f, spotifyCardH));
+                y += spotifyCardH + 8f;
             }
 
             // ---- status row ----
@@ -741,65 +753,154 @@ internal sealed partial class ShellView
         }
     }
 
+    private bool SpotifyShowCustomField(SpotifyAccountState state, EffectiveClientSource source)
+    {
+        if (state == SpotifyAccountState.NoClientId || source == EffectiveClientSource.None)
+            return true;
+        return source switch
+        {
+            // env off/none/0 disables built-in: the custom field stays editable so an ID can be saved or cleared (§C7).
+            EffectiveClientSource.EnvOff => true,
+            EffectiveClientSource.BuiltIn or EffectiveClientSource.SettingsCustom => _musicClientExpanded,
+            // EnvCustom pins a custom ID: no field, no toggle.
+            _ => false,
+        };
+    }
+
     private void DrawSpotifyAccountCard(Graphics g, RectangleF a)
     {
         var music = _app.Music;
+        var accent = MusicAccent();
         var state = music.SpotifyAccountState;
+        var source = music.SpotifyClientSource;
+        var effective = music.SpotifyClientId;
+        var showCustom = SpotifyShowCustomField(state, source);
         Ui.FillRound(g, a, 12, Brand.Alpha(Brand.Void, 0.55f));
         Ui.StrokeRound(g, a, 12, Brand.Line, 1f);
         var ix = a.X + 10f;
         var iw = a.Width - 20f;
-        Typo.Tracked(g, "SPOTIFY ACCOUNT", ix, a.Y + 8, 9.2f, Brand.Text3, 1.4f);
+        Typo.Tracked(g, "SPOTIFY ACCOUNT", ix, a.Y + 10, 9.2f, Brand.Text3, 1.4f);
         var (pillText, pillColor, pillDot) = state switch
         {
             SpotifyAccountState.NoClientId => ("NO CLIENT ID", Brand.Amber, false),
             SpotifyAccountState.Ready => ("READY", Brand.Cyan, false),
             SpotifyAccountState.Connecting => ("CONNECTING", Brand.Cyan, true),
+            SpotifyAccountState.Limited => ("LIMITED", Brand.Amber, true),
             _ => ("CONNECTED", Brand.Green, true),
         };
         var pillW = Ui.PillWidth(g, pillText, 8f, 7f, pillDot);
-        Ui.Pill(g, ix + iw - pillW, a.Y + 6, pillText, pillColor, Brand.Alpha(pillColor, 0.12f), 8f, 7f, 16f, pillDot);
+        Ui.Pill(g, ix + iw - pillW, a.Y + 8, pillText, pillColor, Brand.Alpha(pillColor, 0.12f), 8f, 7f, 16f, pillDot);
 
-        var field = new RectangleF(ix, a.Y + 22, 192, 28);
-        _musicClientIdField = field;
-        Ui.FillRound(g, field, 8, Brand.Void);
-        Ui.StrokeRound(g, field, 8, _musicClientIdBox?.Focused == true ? Brand.Alpha(Brand.Cyan, 0.68f) : Brand.LineSoft, 1f);
-        Hit("music:spotify:clientid", field, FocusMusicClientId, hand: false);
-        Button(g, "music:spotify:clientid:save", new RectangleF(ix + 200, a.Y + 22, 68, 28), "Save", "card", null, true, CommitMusicClientId, 11f);
-
-        var action = new RectangleF(ix, a.Y + 54, iw, 28);
+        var action = new RectangleF(ix, a.Y + 32, iw, 30);
         switch (state)
         {
-            case SpotifyAccountState.NoClientId:
-                Button(g, "music:spotify:connect", action, "Connect Spotify", "primary", null, false, null, 11.5f);
-                break;
             case SpotifyAccountState.Ready:
                 Button(g, "music:spotify:connect", action, "Connect Spotify", "primary", null, true, () => _app.Music.ConnectSpotify(), 11.5f);
                 break;
             case SpotifyAccountState.Connecting:
                 Button(g, "music:spotify:connect", action, "Connecting...", "primary", null, false, null, 11.5f);
                 break;
-            default:
+            case SpotifyAccountState.Connected:
                 var name = music.SpotifyDisplayName is { Length: > 0 } n ? n : "Spotify";
                 var disconnectLabel = Fit(g, "Connected · " + name + "  —  Disconnect", 11.5f, 252f);
                 Button(g, "music:spotify:disconnect", action, disconnectLabel, "card", null, true, () => _app.Music.DisconnectSpotify(), 11.5f);
                 break;
+            case SpotifyAccountState.Limited:
+                Button(g, "music:spotify:disconnect", action, "Limited  —  Disconnect", "card", null, true, () => _app.Music.DisconnectSpotify(), 11.5f);
+                break;
+            default:
+                Button(g, "music:spotify:connect", action, "Connect Spotify", "primary", null, false, null, 11.5f);
+                break;
         }
 
-        Paragraph(g, SpotifyAccountHelp(state), ix, a.Y + 86, iw, 9.6f, Brand.Text3, 3, 2f);
+        if (showCustom)
+        {
+            _musicClientIdField = new RectangleF(ix, a.Y + 68, 200, 30);
+            var idFocused = _musicClientIdBox?.Focused == true;
+            Ui.FillRound(g, _musicClientIdField, 8, Brand.Void);
+            Ui.StrokeRound(g, _musicClientIdField, 8, idFocused ? Brand.Alpha(accent, 0.66f) : Brand.Line, 1f);
+            Hit("music:spotify:clientid", _musicClientIdField, () =>
+            {
+                FocusMusicClientId();
+                Refresh();
+            });
+            Button(g, "music:spotify:clientid:save", new RectangleF(ix + 206, a.Y + 68, 62, 30), "Save", "card", null, true, CommitMusicClientId, 11.5f);
+        }
+
+        var yHelp = showCustom ? a.Y + 106 : a.Y + 70;
+        DrawSpotifyAccountHelp(g, ix, yHelp, iw, state, effective, music.SpotifyDisplayName);
+
+        // Toggle link hidden while env pins the ID (EnvCustom/EnvOff) or with no effective ID (NoClientId).
+        if (source is EffectiveClientSource.BuiltIn or EffectiveClientSource.SettingsCustom)
+        {
+            var yLink = yHelp + 38;
+            var linkRect = new RectangleF(ix, yLink, iw, 14);
+            string linkText;
+            Action onClick;
+            if (source == EffectiveClientSource.SettingsCustom)
+            {
+                linkText = "Use built-in one-click ID";
+                onClick = () =>
+                {
+                    _app.Music.SaveSpotifyClientId(null);
+                    _musicClientExpanded = false;
+                    Refresh();
+                };
+            }
+            else if (_musicClientExpanded)
+            {
+                linkText = "Hide Client ID";
+                onClick = () =>
+                {
+                    _musicClientExpanded = false;
+                    Focus();
+                    Refresh();
+                };
+            }
+            else
+            {
+                linkText = "Use your own Client ID";
+                onClick = () =>
+                {
+                    _musicClientExpanded = true;
+                    Refresh();
+                };
+            }
+            var linkGlow = Glow("music:spotify:custom:toggle");
+            var linkColor = Brand.Mix(Brand.Text2, accent, linkGlow * 0.85f);
+            Typo.Draw(g, linkText, linkRect.X, linkRect.Y, Typo.Font(9.2f, FontStyle.Bold), linkColor);
+            Hit("music:spotify:custom:toggle", linkRect, onClick);
+        }
     }
 
-    private static string SpotifyAccountHelp(SpotifyAccountState state) => state switch
+    private void DrawSpotifyAccountHelp(Graphics g, float x, float y, float maxW, SpotifyAccountState state, string? effective, string? displayName)
     {
-        SpotifyAccountState.NoClientId =>
-            "Spotify dashboard: add redirect URI\nhttp://127.0.0.1:8000/callback\nAny port OK with PKCE. Paste Client ID, Save.",
-        SpotifyAccountState.Ready =>
-            "Client ID saved. Press Connect Spotify to\nsign in with your browser. Free accounts play\n30 s previews; full playback needs Premium.",
-        SpotifyAccountState.Connecting =>
-            "Waiting for Spotify sign-in in your browser...\nFinish the sign-in in the opened tab, then\ncome back — the account updates itself.",
-        _ =>
-            "Disconnect removes the token, not the Client ID.\nFull playback needs Premium; free accounts\nplay 30-second previews.",
-    };
+        var lines = SpotifyAccountHelp(state, effective, displayName).Split('\n');
+        var font = Typo.Font(9.2f);
+        var lh = font.GetHeight(g) + 2f;
+        for (var i = 0; i < lines.Length && i < 3; i++)
+            Typo.Draw(g, Fit(g, lines[i], 9.2f, maxW), x, y + i * lh, font, Brand.Text3, StringAlignment.Near, maxW);
+    }
+
+    private static string SpotifyAccountHelp(SpotifyAccountState state, string? effective, string? displayName)
+    {
+        var builtIn = effective is not null && SpotifyAuth.IsBuiltInClientId(effective);
+        return state switch
+        {
+            SpotifyAccountState.NoClientId =>
+                "Built-in one-click sign-in is off.\nPaste your own Spotify Client ID above,\nSave, then Connect.",
+            SpotifyAccountState.Connecting =>
+                "Waiting for Spotify sign-in in your browser...\nFinish in the opened tab; the card updates\nwhen you return.",
+            SpotifyAccountState.Connected =>
+                "Signed in as " + (displayName is { Length: > 0 } n ? n : "Spotify") + ". Plays through the in-app\nSpotify SDK when Premium; free accounts\nget 30-second previews.",
+            SpotifyAccountState.Limited => builtIn
+                ? "Spotify limited the built-in Client ID for\nin-app playback. Paste your own Client ID\nto use the Web Playback SDK; embed still plays."
+                : "Spotify is rate-limiting this Client ID.\nWait a moment or use your own Client ID;\nembed previews still play.",
+            _ => builtIn
+                ? "One-click sign-in uses Spotify's public\ndesktop Client ID. Add your own ID for\nfull in-app playback."
+                : "Signs in with your own Spotify Client ID.\nDashboard redirect: 127.0.0.1:8000/callback\n(127.0.0.1 literal, no trailing slash).",
+        };
+    }
 
     private static void DrawWaveform(Graphics g, RectangleF area, bool playing, bool hasSong)
     {

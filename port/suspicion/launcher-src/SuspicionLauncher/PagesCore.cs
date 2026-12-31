@@ -8,6 +8,12 @@ internal sealed partial class ShellView
     // =====================================================================================
     // HOME
     // =====================================================================================
+    // Page bitmaps are drawn with _cachePass = true, so Glow() is always 0 inside DrawPage;
+    // this live watcher flips the preparing-button label to Cancel when its hit is hovered.
+    private System.Windows.Forms.Timer? _prepareCancelTimer;
+    private bool _prepareCancelWired;
+    private bool _prepareCancelHot;
+
     private void DrawHome(Graphics g, RectangleF c)
     {
         var w = c.Width;
@@ -58,19 +64,19 @@ internal sealed partial class ShellView
             chipX += Ui.PillWidth(g, text, 9.2f, 9f) + 8f;
         }
 
-        DrawPlayOptions(g, c, nativeMode, frameGenOn);
+        DrawPlayOptions(g, c, nativeMode);
 
         var running = _app.IsRunning;
         var playRect = new RectangleF(c.X + 200, c.Y + 214, 248, 54);
         if (running)
         {
-            Button(g, "home:stop", playRect, "STOP GAME", "danger", "stop", !_app.Busy, () => _ = _app.StopAsync(), 14f);
+            Button(g, "home:stop", playRect, "STOP GAME", "danger", "stop", !_app.Busy && !_app.PreparingShaders, () => _ = _app.StopAsync(), 14f);
         }
         else
         {
-            Button(g, "home:play", playRect, _app.Busy ? "STARTING..." : "PLAY", "primary", "play", !_app.Busy, () => _ = _app.LaunchAsync(), 15f);
+            Button(g, "home:play", playRect, _app.Busy ? "STARTING..." : "PLAY", "primary", "play", !_app.Busy && !_app.PreparingShaders, () => _ = _app.LaunchAsync(), 15f);
         }
-        Button(g, "home:bench", new RectangleF(playRect.Right + 12, c.Y + 222, 150, 38), "Benchmark", "outline", "performance", !_app.Busy && !running && !nativeMode, () => SetPage(Pages.Performance), 11.5f);
+        Button(g, "home:bench", new RectangleF(playRect.Right + 12, c.Y + 222, 150, 38), "Benchmark", "outline", "performance", !_app.Busy && !running && !nativeMode && !_app.PreparingShaders, () => SetPage(Pages.Performance), 11.5f);
 
         var stateLine = running
             ? (_app.NativeSession || nativeMode
@@ -131,12 +137,13 @@ internal sealed partial class ShellView
     private static string FormatCap(int cap) => cap <= 0 ? "uncapped" : $"{cap} fps";
 
     /// <summary>
-    /// Home / Play left gutter: engine switch (Native | Classic) and frame-gen toggle. Placement is
-    /// width-independent below the brand mark; both controls lock while the launcher is busy or a game runs.
+    /// Home / Play left gutter: engine switch (Native | Classic) and the selected engine's hardware hint.
+    /// Placement is width-independent below the brand mark; the switch locks while the launcher is busy or a
+    /// game runs. Frame generation lives on the Graphics page only.
     /// </summary>
-    private void DrawPlayOptions(Graphics g, RectangleF c, bool nativeMode, bool frameGenOn)
+    private void DrawPlayOptions(Graphics g, RectangleF c, bool nativeMode)
     {
-        var enabled = !_app.Busy && !_app.IsRunning;
+        var enabled = !_app.Busy && !_app.IsRunning && !_app.PreparingShaders;
         Typo.Tracked(g, "PLAY OPTIONS", c.X + 22, c.Y + 190, 8.2f, Brand.Text3, 1.3f);
 
         var outer = new RectangleF(c.X + 22, c.Y + 204, 168, 32);
@@ -177,40 +184,117 @@ internal sealed partial class ShellView
             }
         }
 
-        var hint1 = Fit(g, "Native: NVIDIA / AMD / Intel", 7.5f, 168);
-        var hint2 = Fit(g, "Classic: NVIDIA only", 7.5f, 168);
-        Typo.Draw(g, hint1, c.X + 22, c.Y + 238, Typo.Font(7.5f), Brand.Text3);
-        Typo.Draw(g, hint2, c.X + 22, c.Y + 249, Typo.Font(7.5f), Brand.Text3);
+        var hint = Fit(g, nativeMode ? "Native: NVIDIA / AMD / Intel" : "Classic: NVIDIA only", 10.5f, 168, FontStyle.Bold);
+        Typo.Draw(g, hint, c.X + 22, c.Y + 244, Typo.Font(10.5f, FontStyle.Bold),
+            nativeMode ? Brand.Alpha(selAccent, 0.92f) : Brand.Text2);
 
-        var row = new RectangleF(c.X + 22, c.Y + 266, 168, 28);
-        var rowGlow = enabled ? Glow("home:frame-gen") : 0f;
-        if (rowGlow > 0.01f)
-            Ui.FillRound(g, row, 8, Brand.Alpha(Brand.Hover, rowGlow * 0.45f));
-        var rowLabel = frameGenOn ? "Frame gen: On · 2x" : "Frame gen: Off";
-        Typo.Draw(g, rowLabel, row.X + 10, row.Y + (row.Height - 14f) / 2f, Typo.Font(9.5f),
-            enabled ? Brand.Mix(Brand.Text2, Color.White, rowGlow * 0.7f) : Brand.Muted);
-        var pill = new RectangleF(row.Right - 42, row.Y + 5, 32, 18);
-        if (frameGenOn)
-        {
-            Ui.FillRoundGradient(g, pill, 9, Brand.Mix(Brand.Cyan, Color.White, rowGlow * 0.25f), Brand.Green, 0f);
-            Ui.StrokeRound(g, pill, 9, Brand.Alpha(Brand.Green, 0.55f), 1f);
-        }
+        // Classic-only shader cache warm-up: progress bar lives inside the button, result caption underneath.
+        var prepRect = new RectangleF(c.X + 22, c.Y + 262, 168, 28);
+        if (_app.PreparingShaders)
+            DrawPrepareShadersProgress(g, prepRect, selAccent);
         else
+            Button(g, "home:prepare-shaders", prepRect, "Prepare Shaders", "outline", null,
+                !nativeMode && !_app.Busy && !_app.IsRunning && !_app.PreparingShaders,
+                () => _ = _app.PrepareShadersAsync(), 10.5f);
+        var (caption, captionColor) = PrepareShadersCaption(nativeMode);
+        Paragraph(g, caption, c.X + 22, c.Y + 294, 168, 8.6f, captionColor, 2, 1.5f);
+    }
+
+    private void EnsurePrepareCancelWatch()
+    {
+        _prepareCancelTimer ??= new System.Windows.Forms.Timer { Interval = 25 };
+        if (!_prepareCancelWired)
         {
-            Ui.FillRound(g, pill, 9, Brand.Alpha(Brand.Void, 0.85f));
-            Ui.StrokeRound(g, pill, 9, Brand.Alpha(Brand.Line, 0.95f), 1f);
-        }
-        var knobX = frameGenOn ? pill.Right - 16 : pill.X + 2;
-        using (var knob = new SolidBrush(frameGenOn ? Color.White : Brand.Mix(Brand.Text3, Brand.Text, rowGlow)))
-            g.FillEllipse(knob, knobX, pill.Y + 2, 14, 14);
-        if (enabled)
-        {
-            Hit("home:frame-gen", row, () =>
+            _prepareCancelWired = true;
+            _prepareCancelTimer.Tick += (_, _) =>
             {
-                _app.Settings.FrameGenEnabled = !_app.Settings.FrameGenEnabled;
-                _app.SaveSettings();
+                if (IsDisposed || !IsHandleCreated || !_app.PreparingShaders)
+                {
+                    _prepareCancelTimer!.Stop();
+                    _prepareCancelHot = false;
+                    return;
+                }
+                var hot = _hot == "home:prepare-shaders-cancel";
+                if (hot == _prepareCancelHot)
+                    return;
+                _prepareCancelHot = hot;
                 Refresh();
-            });
+            };
+        }
+        if (!_prepareCancelTimer.Enabled)
+            _prepareCancelTimer.Start();
+    }
+
+    private void DrawPrepareShadersProgress(Graphics g, RectangleF r, Color accent)
+    {
+        EnsurePrepareCancelWatch();
+        var cancel = _prepareCancelHot || Glow("home:prepare-shaders-cancel") > 0.01f;
+        Ui.FillRoundGradient(g, r, 10, Brand.Mix(Brand.Raised, Brand.Hover, 0.35f), Brand.Mix(Brand.Base, Brand.Raised, 0.35f), 90f);
+        Ui.StrokeRound(g, r, 10, Brand.Alpha(accent, cancel ? 0.9f : 0.62f), 1f);
+
+        var progress = _app.PrepareShaderProgress;
+        using (var clip = Ui.Round(r, 10))
+        {
+            var saved = g.Save();
+            g.SetClip(clip, CombineMode.Intersect);
+            var track = new RectangleF(r.X + 1, r.Bottom - 5, r.Width - 2, 3);
+            Ui.FillRound(g, track, 1.5f, Brand.Alpha(Brand.LineSoft, 0.8f));
+            if (progress >= 0)
+            {
+                var fillW = (r.Width - 2) * (float)Math.Clamp(progress, 0d, 1d);
+                if (fillW > 0f)
+                    Ui.FillRound(g, new RectangleF(track.X, track.Y, fillW, track.Height), 1.5f, Brand.Alpha(accent, 0.9f));
+            }
+            else
+            {
+                var sweep = ((float)PaintClock.Elapsed.TotalSeconds * 0.55f) % 1f;
+                var x = r.X + 1 + sweep * (r.Width - 58);
+                Ui.FillRound(g, new RectangleF(x, track.Y, 56, track.Height), 1.5f, Brand.Alpha(accent, 0.9f));
+            }
+            g.Restore(saved);
+        }
+
+        var label = cancel
+            ? "Cancel"
+            : progress >= 0
+                ? FormattableString.Invariant($"Preparing Shaders {(int)Math.Round(Math.Clamp(progress, 0d, 1d) * 100d)}%")
+                : "Preparing Shaders…";
+        var fitted = Fit(g, label, 10.5f, 156, FontStyle.Bold);
+        Typo.DrawCentered(g, fitted, r.X + r.Width / 2f, r.Y + r.Height / 2f, Typo.Font(10.5f, FontStyle.Bold), Brand.Text);
+        Hit("home:prepare-shaders-cancel", r, () => _app.CancelPrepareShaders());
+    }
+
+    private (string Text, Color Color) PrepareShadersCaption(bool nativeMode)
+    {
+        if (_app.PreparingShaders)
+        {
+            var progress = _app.PrepareShaderStage switch
+            {
+                ShaderPrepareStage.Seeding => "Seeding shader cache… — click to cancel",
+                ShaderPrepareStage.Translating => "Translating shaders… — click to cancel",
+                ShaderPrepareStage.Compiling => FormattableString.Invariant($"Compiling pipelines {_app.PrepareShaderDone}/{_app.PrepareShaderTotal} — click to cancel"),
+                _ => nativeMode ? "Native prepares shaders automatically — Play shows progress." : "Warms the shader pipeline cache.",
+            };
+            return (progress, Brand.Text2);
+        }
+        switch (_app.PrepareShaderStage)
+        {
+            case ShaderPrepareStage.Done:
+                if (_app.PrepareShaderCompiled > 0)
+                    return (FormattableString.Invariant($"Prepared {_app.PrepareShaderCompiled} pipelines in {_app.PrepareShaderWallSeconds:0.0}s."), Brand.Green);
+                if (_app.PrepareShaderWarm > 0)
+                    return ($"Shaders already prepared ({_app.PrepareShaderWarm} warm).", Brand.Green);
+                return ("No pipelines pending.", Brand.Green);
+            case ShaderPrepareStage.Skipped:
+                return ("No pipeline catalog yet — run the game once.", Brand.Amber);
+            case ShaderPrepareStage.Cancelled:
+                return ("Cancelled — run again to resume.", Brand.Text2);
+            case ShaderPrepareStage.Failed:
+                return ("Prepare Shaders failed — see status bar.", Brand.Rose);
+            default:
+                return nativeMode
+                    ? ("Native prepares shaders automatically — Play shows progress.", Brand.Text3)
+                    : ("Warms the shader pipeline cache.", Brand.Text3);
         }
     }
 

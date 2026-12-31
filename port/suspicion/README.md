@@ -27,7 +27,7 @@ The launcher is a frameless, per-monitor-DPI-aware window (`FormBorderStyle.None
 - fluid motion pass: ~120 Hz animation timer, critically damped hover/press glows, travelling specular sheen and aurora rims on wide buttons, click ripples, and directional sliding page transitions (eased, clipped seam with a soft light edge, no ghosted double exposure); labels centre on glyph-outline metrics so pixel-font text sits optically inside buttons;
 - a 7-group sidebar rail (Play; Graphics; Performance; Mods; Library; Diagnostics; Settings) holding **22 pages** — the 21 pages viewed by Suspect (Play/Home, Graphics, Display, NVIDIA, Performance, Boost, Mods, Benchmark, This PC, Saves, Achievements, Storage, Versions, Diagnostics, News, Community, Settings, Controls, Overlay, Options, Presets) plus our own **Models** page under Graphics;
 - custom-drawn hit-testing with hover states, keyboard/CLI parity, tabbed option editor over the generated option catalog, presets and custom TOML editing (effective config = built-in preset + `config\custom.toml` overlay), toasts and modal dialogs;
-- a **music player** in the rail: music key opens the music box with three **source chips** — **Local**, **SoundCloud** and **Spotify** — plus a link field, status row, preview/transport/volume/auto-start controls, a **Spotify Connect account card** (always shown on the Spotify chip: in-app Client ID entry, Connect / Disconnect, account state pill) and Clear link; media keys via `WM_APPCOMMAND`; auto-hush while the game runs. Local files live under `<store>\music\` with `start.txt` / `fixed.txt`; online links play through one hidden, lazy Microsoft Edge WebView2 host (`<store>\music\webview2`, page assets copied to `<store>\music\web`). Volume, auto-start, source, links and Spotify account fields live in `config\launcher.json` — see [Music](#music--local-files-soundcloud-and-spotify);
+- a **music player** in the rail: music key opens the music box with three **source chips** — **Local**, **SoundCloud** and **Spotify** — plus a link field, status row, preview/transport/volume/auto-start controls, a **Spotify Connect account card** (always shown on the Spotify chip: one-click Connect / Disconnect, account state pill, expandable custom Client ID editor) and Clear link; media keys via `WM_APPCOMMAND`; auto-hush while the game runs. Local files live under `<store>\music\` with `start.txt` / `fixed.txt`; online links play through one hidden, lazy Microsoft Edge WebView2 host (`<store>\music\webview2`, page assets copied to `<store>\music\web`). Volume, auto-start, source, links and Spotify account fields live in `config\launcher.json` — see [Music](#music--local-files-soundcloud-and-spotify);
 - **mods workflow**: Add mod file / Add folder pickers plus window-wide drag-and-drop with overlay, a look-first pending card (Put/Replace & put in, Cancel, base-folder choice, copied/replaced/skipped/kept summary), installed mod list with enable toggle (`.dll`/`.asi` → `.disabled`), Remove to `backups\mods-<stamp>`, untracked single-file mods, and read-only shared `%LOCALAPPDATA%\Suspect\mods`;
 - **Saves page scanner** (`SavesScanner.cs`, read-only): Quick scan caps at 5,000 entries / depth 8 and reports save/backup rows, counts and byte totals; Full scan walks the whole store (50,000 entries / depth 16), and the summary notes `cap hit` when a cap stops the walk. Files are classified by path — 16-hex slot folders under `saves\` become save rows, `saves-backup*`/`save-backups` become backup rows, manifests/archives recognized by name (no file-content inspection). Also lists launcher backups and scans a `.zip` archive (Open zip; entry listing only, never extracted) or a folder (Open folder) via `SUSPICION_SCAN_DIALOG_PATH` for tests. Cancel aborts between files, Clear returns to idle; the store data is never modified;
 - **Kerosene compatible**: the engine keeps its main module named `suspect-classic.exe` for the whole run (`SUSPECT_HOST_NAME` + `SUSPECT_HOST_NAME_HOLD=1`), and `suspect-classic.exe` ships beside `SuspicionVI.exe` as a hardlink. Under `SuspicionVI.exe`/`suspect-classic.exe`, Kerosene 0.15.5-alpha detects Suspect Classic and its F4 mod menu opens; the launcher sets the env vars when launching the engine. Install `ViceHook.dll` and `Kerosene.asi` together into `%LOCALAPPDATA%\SuspicionVI\mods`. Side effect: ViceHook's automatic save-backup skips `suspect-classic.exe` (it only backs up known runner names) — add `[saves]` `folder=` in `ViceHook.ini` if you rely on it;
@@ -81,10 +81,17 @@ read-only and `*.lock` files are skipped.
 ### Environment variables
 
 Launcher: `SUSPICION_STORE` (store root), `SUSPICION_ENGINE` (engine exe override), `SUSPICION_START_PAGE`
-(initial page id), `SUSPICION_SEED_CACHE_FROM` (seed source dir), `SUSPICION_PAINT_LOG` (paint diagnostics),
+(initial page id), `SUSPICION_SEED_CACHE_FROM` (seed source dir), `SUSPICION_PRECOMPILE_STUB=skip|done|fail|hang`
+(test-only deterministic Prepare Shaders result, no engine process; `hang` exercises click-to-cancel),
+`SUSPICION_PRECOMPILE_TIMEOUT_S` (Prepare Shaders child timeout in seconds, integer 1–86400, default 1800),
+`SUSPICION_PAINT_LOG` (paint diagnostics),
 `SUSPICION_FX_LOG` (slime event log for the harness), `SUSPICION_MUSIC_HOST=off` (disable the WebView2 music
-host for tests), `SUSPICION_SPOTIFY_AUTH_STUB=premium|free|denied|fail` (replace the browser Spotify sign-in
-with a deterministic 250 ms stub for tests), `SUSPICION_SCAN_DIALOG_PATH` (folder/zip picker seam for the
+host for tests), `SUSPICION_SPOTIFY_CLIENT_ID` (own Spotify dashboard app ID: valid 1–64 letters/digits overrides
+saved settings and uses loopback redirect `http://127.0.0.1:8000/callback`; `off`/`none`/`0` disables the built-in
+one-click ID so the effective ID falls back to a saved custom ID, else none; empty/invalid values are ignored),
+`SUSPICION_SPOTIFY_AUTH_STUB=premium|free|denied|fail|network|timeout|invalid_client|rate-limited|limited` (replace
+the browser Spotify sign-in with a deterministic 250 ms stub for tests; `rate-limited`/`limited` return a connected
+but API/SDK-limited account), `SUSPICION_SCAN_DIALOG_PATH` (folder/zip picker seam for the
 Saves scanner).
 Engine bare launch: `SUSPICION_GAME_DIR`, `SUSPICION_CONFIG`, `SUSPICION_PROGRESS`, `SUSPICION_CONSOLE`.
 Build: `SUSPICION_SOURCE_COMMIT` (embedded source commit string in the engine binary).
@@ -118,10 +125,13 @@ midnight-glass shell, 22 pages (including Models), music player, mod workflow an
 ### Play Options — Classic and Native engines
 
 Home / Play has a left-gutter **PLAY OPTIONS** block above the hero chips: an engine switch **Native | Classic**
-and a **Frame generation** row (off by default). Both persist in `config\launcher.json` as `EngineMode`
-(`"classic"` default, `"native"`) and `FrameGenEnabled` (`false` default); controls are disabled while a session
-is starting or running, and switching engine never writes any engine file — only PLAY / `--play` /
-`--write-config` does.
+and one larger hint for the selected engine (`Classic: NVIDIA only` or `Native: NVIDIA / AMD / Intel`). The
+engine persists in `config\launcher.json` as `EngineMode` (`"classic"` default, `"native"`); the switch is
+disabled while a session is starting or running, and switching engine never writes any engine file — only
+PLAY / `--play` / `--write-config` does. The gutter has **no frame-generation row**; the Graphics group's existing
+**Frame generation** card (Graphics → NVIDIA, `seg:graphics.fg_backend` / `seg:graphics.fg_multiplier`) edits the
+profile keys in `config\custom.toml`, while `FrameGenEnabled` (off by default, persisted in `config\launcher.json`)
+is set only by CLI `--frame-gen on|off` and reported by the Home hero chips and state line.
 
 - **Classic** (default) — our `SuspicionVI.exe` fork of Suspect Classic 3.1.0: **NVIDIA only** (GTX 16 / RTX 20+,
   AVX2), runs `fidelity30.toml` with the F10 overlay. Benchmark is Classic-only.
@@ -148,12 +158,24 @@ is starting or running, and switching engine never writes any engine file — on
   `suspect-native.exe` is running. `--plan` never writes Native files. The offline key map lives in
   `logs\native-classic-research.md`; the contract in `logs\play-options-design.md`.
 - **Frame generation (experimental 2x)** — off by default on both engines and never needed for the 30 fps cap
-  (the cap stays 30). On Classic the toggle is an in-memory effective-TOML override for that run
-  (`fg_backend="dlss_ngx"`, `fg_multiplier="2x"`; `suspect.toml` on disk is unchanged). On Native it writes
-  `frame_generation=2x` plus `frame_generator=dlss` (RTX) or `fsr`.
+  (the cap stays 30). The Home/Play gutter has no frame-gen control; Graphics → NVIDIA keeps the existing
+  **Frame generation** card (`seg:graphics.fg_backend` / `seg:graphics.fg_multiplier`, custom.toml overlay).
+  `FrameGenEnabled` (launcher.json, set via CLI `--frame-gen on|off`) applies on Classic as an in-memory
+  effective-TOML override for that run (`fg_backend="dlss_ngx"`, `fg_multiplier="2x"`; `suspect.toml` on disk is
+  unchanged). On Native it writes `frame_generation=2x` plus `frame_generator=dlss` (RTX) or `fsr`.
 - Test hook: `SUSPICION_NATIVE_ROOT` overrides the Native root for harness/CLI tests only; `--engine-mode
   classic|native` and `--frame-gen on|off` override the saved Play Options for one run and are never persisted.
   `--native-runtime-selftest` runs the Native parent/helper matching self-test (26 upstream tuples).
+- **Prepare Shaders** — Classic-only button in the Play gutter (`home:prepare-shaders`, `(276, 344, 168, 28)` at
+  both 1360×880 and 1240×850) under the engine hint; disabled in Native (caption `Native prepares shaders
+  automatically — Play shows progress.`), while busy, running, or preparing. It warms the Classic pipeline cache
+  by seeding the cache if empty, then running `SuspicionVI.exe precompile --cache-dir <store>\cache
+  --skip-missing-catalog` (plus `--settings <store>\data\7952987A\settings.ini` when present), mirroring Classic
+  Play's environment and mods/overrides. A progress bar with percent lives inside the button; hovering swaps the
+  label to `Cancel` and clicking (`home:prepare-shaders-cancel`) kills the precompile process tree (next run
+  resumes from warm records). The result caption sits underneath (progress with `— click to cancel`, done,
+  already warm, cancelled, skipped no catalog, failed); no modal dialogs. Closing the launcher kills the
+  precompile tree. No pipeline catalog yet → run Classic once first.
 
 ### Music — local files, SoundCloud and Spotify
 
@@ -185,32 +207,64 @@ Tracks live under `<store>\music\` with `start.txt` / `fixed.txt`.
   (`show` links are not accepted yet because the embed/SDK form is unverified);
 - without a connected account the link plays the **30-second embed preview** (`open.spotify.com/embed/`);
 - the **SPOTIFY ACCOUNT** card is always drawn under the link row on the Spotify chip, with a state pill
-  (`NO CLIENT ID`, `READY`, `CONNECTING`, `CONNECTED`) and a Client ID field + Save:
-  1. In the Spotify developer dashboard (`developer.spotify.com/dashboard`) create an app and add the
-     Redirect URI **`http://127.0.0.1:8000/callback`** exactly (explicit port, no trailing slash,
-     `127.0.0.1` — `localhost` is rejected by Spotify).
-  2. Paste the app's **Client ID** (not the secret — the launcher never uses a client secret) into the
-     card and press **Save**. It persists as `SpotifyClientId` (1–64 letters/digits).
-  3. Press **Connect Spotify**. The launcher runs Authorization Code + PKCE (S256, no secret) on a
-     `127.0.0.1` loopback listener with path `/callback`, opens the Spotify sign-in page in the default
-     browser, and stores the tokens DPAPI-protected for the current Windows user in
-     `<store>\music\spotify-token.dat` (it never appears in tracked files). With PKCE Spotify accepts the
-     dynamic loopback port as long as the `/callback` path matches the registered URI.
-  4. **Connected** shows the account name and **Disconnect** (which deletes the token but keeps the
-     Client ID). A **Premium** account gets full playback through the Spotify Web Playback SDK
-     (`streaming` + playback scopes); a **Free** account, or an app without Premium, keeps the 30-second
-     embed preview and the status line `Full Spotify playback needs Premium — playing preview.`
-     The Spotify developer app also has to be in Development Mode with your account added under its
-     **User Management** list (Spotify currently allows the owner plus up to five other users; check the
-     dashboard counter — that limit can change) for the sign-in to be permitted. Because Spotify's 2026
-     Web API update hides `product` from `/me` for Personal/Development apps, the launcher attempts the
-     Web Playback SDK for any connected account and lets the SDK report Premium vs Free (`account_error`
-     falls back to the 30-second preview).
-- Changing or clearing the Client ID disconnects and wipes the stored token. An expired in-session token
-  shows `Spotify session expired — reconnect.` and drops back to embed mode; a corrupt or missing token file
-  found at startup is discarded silently (stale name/Premium cleared) and the account card returns to **Ready**
-  with the saved Client ID. `SpotifyPremium`, `SpotifyDisplayName`, `SpotifyClientId` persist in
-  `config\launcher.json`; *Disconnect* removes the token file; *Clear link* forgets `MusicExternalUrlSpotify`.
+  (**NO CLIENT ID** amber no dot, **READY** cyan no dot, **CONNECTING** cyan dot, **CONNECTED** green dot,
+  **LIMITED** amber dot) and one actionable button: **Connect Spotify** (Ready), `Connecting...` (disabled),
+  `Connected · <name>  —  Disconnect` (Connected) or `Limited  —  Disconnect` (Limited); the No Client ID
+  button is a disabled **Connect Spotify**. The built-in one-click view is collapsed (no Client ID box):
+  1. **One-click built-in sign-in.** By default **Connect Spotify** uses the shared public desktop Client ID
+     (`65b708073fc0480ea92a077233ca87bd`, the shared librespot/keymaster id) with Authorization Code + PKCE
+     (S256, no client secret) on a `127.0.0.1` loopback listener, path **`/login`** (preferred port 8898, any
+     free loopback port if busy), and opens the Spotify sign-in page in the default browser. Tokens are stored
+     DPAPI-protected for the current Windows user in `<store>\music\spotify-token.dat` (never in tracked
+     files), tagged with the `ClientId` that minted them.
+  2. **Optional own Client ID.** Click **Use your own Client ID** on the card to expand the editor; paste your
+     dashboard app's Client ID (1–64 letters/digits) and press **Save** (or Enter; Esc cancels). In the
+     Spotify developer dashboard add the redirect URI **`http://127.0.0.1:8000/callback`** exactly (explicit
+     port, no trailing slash, `127.0.0.1` — `localhost` is rejected by Spotify). Custom IDs use loopback path
+     **`/callback`** (preferred port 8000; any free port if busy) and the same PKCE flow; the app also needs
+     your account added under its User Management list (dashboard Development Mode user limit applies — check
+     the dashboard counter). The saved ID persists as `SpotifyClientId` in `config\launcher.json`;
+     **Hide Client ID** collapses the editor and **Use built-in one-click ID** clears the custom ID, collapses
+     the card and returns to the built-in ID. Invalid non-empty input shows
+     `Client ID should be 1-64 letters or digits.`; saving an effective change shows
+     `Client ID saved — press Connect Spotify.` (and cancels any pending sign-in, deletes the token and clears
+     cached name/Premium); clearing shows `Client ID cleared — using built-in one-click sign-in.`, or with the
+     built-in disabled `Client ID cleared — paste a Client ID to connect.`
+  3. **Precedence and `SUSPICION_SPOTIFY_CLIENT_ID`.** Effective ID = valid env override > valid saved custom ID
+     > built-in. A valid 1–64 letter/digit env value pins that ID (`/callback`, preferred port 8000; the custom
+     field and toggle are hidden). **`off` / `none` / `0`** disables the built-in one-click ID: the effective ID
+     is a saved custom ID if present, else there is none — the card shows **NO CLIENT ID** in its expanded
+     layout, Connect stays disabled, and the custom field + Save stay visible so an ID can be saved (card moves
+     to Ready) or cleared (back to No Client ID). With env-off the toggle is hidden. Empty or invalid env values
+     are ignored; any ID equal to the built-in ID is treated as built-in.
+  4. **Connected / Limited.** After sign-in the launcher calls `/me` (and probes it on startup when a token is
+     restored). HTTP 200 → **CONNECTED**: a **Premium** account gets full playback through the Spotify Web
+     Playback SDK (`streaming` + playback scopes); a **Free** account, or an app without Premium, keeps the
+     30-second embed preview and the status line `Full Spotify playback needs Premium — playing preview.`
+     HTTP 429, or an SDK registration/play failure while connected → **LIMITED**: connected for embed previews
+     but Web API/SDK playback is rate-limited; the launcher skips priming the SDK and keeps the embed. Built-in
+     ID shows `Spotify limited the built-in Client ID — paste your own Client ID for in-app playback.`; custom
+     ID shows `Spotify is rate-limiting this Client ID — wait a moment or paste your own Client ID.`
+  5. **Disconnect** cancels any pending sign-in, deletes the token, clears name/Premium/limited flags and
+     returns the card to **Ready** (or **No Client ID**); the effective Client ID is unchanged.
+     `SpotifyPremium` / `SpotifyDisplayName` persist in `config\launcher.json`; an expired in-session token
+     shows `Spotify session expired — reconnect.` and drops back to embed mode; a corrupt or missing token file
+     found at startup is discarded silently (stale name/Premium cleared) and the account card returns to
+     **Ready** / **No Client ID**; *Clear link* forgets `MusicExternalUrlSpotify`.
+  6. Status copy for sign-in failures: cancelled `Spotify sign-in was cancelled.`; timeout
+     `Spotify sign-in timed out — if Spotify showed an error page, paste your own Client ID and try again.`;
+     rejected app id `Spotify rejected the Client ID — use your own Client ID.`; network
+     `Can't reach Spotify — check your connection.`; permissions `Spotify refused the requested permissions.`;
+     expired grant `Spotify sign-in expired — press Connect Spotify again.`; browser launch failure
+     `Could not open the browser for Spotify sign-in.`; rate limit
+     `Spotify is rate-limiting this Client ID — wait a moment or paste your own Client ID.`; other failures
+     `Spotify sign-in failed. Try Connect again.`; refusals `Spotify sign-in was refused.`
+- **Legacy `SpotifyClientId` + token binding:** older builds stored a manual Client ID in
+  `config\launcher.json`. On startup a saved value equal to the built-in ID normalizes to `null`; any other
+  valid saved value is preserved as the active custom ID. Token reconciliation compares the token's `ClientId`
+  with the effective ID: a mismatch (or a legacy token with empty `ClientId` when the saved custom ID differs
+  from the effective ID) deletes the token and clears cached name/Premium; a legacy empty-`ClientId` token is
+  kept only when the saved custom ID equals the effective ID.
 - The 30-second embed preview reports no track/author metadata (Spotify's embed API exposes none), so the box
   keeps the default `Spotify` label for previews; SoundCloud and the Premium Web Playback SDK report real titles.
 
@@ -229,9 +283,12 @@ WebView2 Runtime.` if it is missing or the host fails). A crashed host can be re
 the box. The WebView2 profile (embed cookies, Spotify session) persists under `<store>\music\webview2\`.
 
 **Offline / test seams** (inert unless set): `SUSPICION_MUSIC_HOST=off` suppresses the WebView2 host
-entirely (the account card and Client ID save still work; online playback shows the runtime-missing
-status), and `SUSPICION_SPOTIFY_AUTH_STUB=premium|free|denied|fail` replaces the browser sign-in with a
-deterministic 250 ms stub so the account state machine can be exercised without network.
+entirely (the account card and one-click stub Connect still work; online playback shows the runtime-missing
+status), `SUSPICION_SPOTIFY_CLIENT_ID` overrides the built-in/saved Client ID (valid custom ID → `/callback`,
+preferred port 8000; `off|none|0` disables the built-in ID), and
+`SUSPICION_SPOTIFY_AUTH_STUB=premium|free|denied|fail|network|timeout|invalid_client|rate-limited|limited`
+replaces the browser sign-in with a deterministic 250 ms stub so the account state machine can be exercised
+without network (`rate-limited`/`limited` save a token and report a connected-but-limited account).
 
 ### Models page — polygon detail sliders
 
@@ -303,40 +360,47 @@ highlight above the eyes (body rows draw one cell below the anchor so the winter
 aligned). It is drawn above page content with a soft squash-stretch breathing idle, a springy settle after a
 drop or respawn, periodic blink and a pixel shadow. Its only interactive region is the `fx:pet` hit rect
 (88×98 logical px around the slime, covering the sprite and seasonal gear); everything else passes through to
-the page. Default normalised position is `(0.955, 0.93)` and it is clamped inside the content area on drag and
-resize.
+the page. The slime's home is a pixel-art tray drawn behind it at the bottom-left of the client content
+(10 px right of the sidebar, 10 px above the status bar; 124×104 px, re-anchored on resize). Persisted
+`SlimeX` / `SlimeY` are ignored — the slime always starts and respawns inside the tray, and is clamped inside
+the content area while dragged.
 
+- **Box**: the tray is a crisp pixel-art frame — drop shadow, steel rim, dark floor, lit top lip and corner
+  rivets — drawn behind the slime and its splat, and moves with the window on resize.
 - **Drag** with the left mouse button: follows the cursor clamped inside the window. While held it runs a jelly
   warp driven by pointer speed (up to ±26% width / ∓18% height squash-stretch plus a small rock) and wobbles
-  while shaken. Releasing slowly/still persists the new normalised `SlimeX` / `SlimeY`.
+  while shaken.
+- **Release always falls**: there is no in-place soft placement. A drag release that is not a flick drops
+  straight down under gravity 1500 px/s², passes through the tray and hits the client floor (or wall), splats
+  and respawns in the tray. A plain click with no drag arms a 0.38 s drop timer so double-click can still pop
+  it in place first. A capture steal/focus loss also drops it immediately from its current spot.
 - **Throw**: releasing while moving above 260 logical px/s (at least 12 px of travel, released within 0.22 s of
   the last move) launches the slime along the release direction at the pointer velocity ×1.2, or at a minimum
   launch speed of 420 px/s when the flick is softer, capped at 1500 px/s per axis. Gravity 1500 px/s²,
   a velocity-aligned stretch and pixel droplets peel off its trail. It flies until it reaches
   the outer window edge (wall, ceiling or floor of the full client window; the sidebar/top/status bars are not
-  walls). A modest 40–80 px flick throws; a fast drag shaken with release still throws; hold still for ~0.2 s
-  before release to place it instead.
+  walls). A modest 40–80 px flick throws.
 - **Wall splat**: wall contact logs `wall:<side>`, explodes the slime at the contact point and paints a
   pixel-splatter decal over that surface — a wet stacked core plus 96 palette-tinted drops around the impact
   (98×172 px spread on vertical walls, 190×84 px on floor/ceiling, clamped to the full client window so
   edge/corner impacts splat right into the corner), with thin gravity drips and glints. The splat stays visible
   for 3.8 s, fading over the last 0.9 s, while the burst sparks and seasonal flash play once. The slime then
-  regenerates at its **pre-grab home** (the saved `SlimeX` / `SlimeY` before it was picked up), landing with a
-  spark burst and a squash-stretch settle; the saved home is never overwritten by the throw.
+  regenerates **back in the tray**, landing with a spark burst and a squash-stretch settle.
 - **Shake**: while dragging, every horizontal direction reversal with at least 14 logical px accumulated in the
   prior direction adds to the shake meter (up to 9). Reaching 9 **explodes** it from where it was shaken in a
   full-window **slime burst**: 120 pixel droplets spray out in every direction under gravity, 96 tinted splat
   blobs fly from the pet out to the window edges (dense near it, most with downward drips), and a much larger
   wet core pops around the pet. The decal lingers for 3.8 s (fading over the last 0.9 s) before the slime
   respawns. The shake meter decays after 1.4 s without shaking; short or weak shakes leave it alive.
-- **Double-click**: pops it immediately (`e.Clicks >= 2`, plus a 0.38 s two-click fallback for synthetic clicks).
+- **Double-click**: pops it in place (`e.Clicks >= 2`, plus a 0.38 s two-click fallback that cancels the 0.38 s
+  click-drop timer).
 - **Right-click**: explodes it immediately. Clicks on the respawn puddle or a mid-flight slime are swallowed.
 - **Explosion (the twist)**: 48 pixels of palette and seasonal sparks, 12 seasonal particles burst from the top
   edge, and a full-window tinted flash ripple — the slime spends its season's colour across the window. A shake
-  burst splats the whole area around the pet (above) and respawns at the same spot; a plain pop
-  (double-click/right-click) leaves a collapsing puddle for 4 s (reforming from 3.2 s) and respawns at the same
-  spot; a throw splats at the wall (above) and respawns at its pre-grab home. `SlimeExplosions` increments once
-  per pop (capped at 9999).
+  burst splats the whole area around the pet (above) and respawns in the tray; a plain pop
+  (double-click/right-click) leaves a collapsing puddle for 4 s (reforming from 3.2 s) and respawns in the tray;
+  a throw or drop splats at the wall/floor (above) and also respawns in the tray. `SlimeExplosions` increments
+  once per pop (capped at 9999).
 - **Eating**: a seasonal particle touching a living slime is eaten — spark pair, `SlimeEaten` +1 (saved on a 3 s
   debounce), growth +0.14 capped at 1.0 (decays 0.04/s). Growth enlarges the pixel cells, so a well-fed slime
   is noticeably bigger.
@@ -345,11 +409,11 @@ resize.
   brim and pompom; Autumn gets an amber/gold striped scarf with fringe.
 - **Tints** (`SlimeColor` 0..3): blue (default), pink, cyan, gold. Each palette has nine tiers (body, shade, top
   light, ink, mid, deep, feet, shine, pale) used for the body, puddle, burst and sparks.
-- Saved state in `config\launcher.json`: `SeasonalFx`, `SlimePet`, `SlimeColor`, `SlimeX`, `SlimeY`,
-  `SlimeExplosions`, `SlimeEaten`.
+- Saved state in `config\launcher.json`: `SeasonalFx`, `SlimePet`, `SlimeColor`, `SlimeExplosions`,
+  `SlimeEaten`. Legacy `SlimeX` / `SlimeY` values are ignored and never written.
 - Optional test hook: set `SUSPICION_FX_LOG` to a file path to append `pop:<kind>`, `eat`, `shake:<n>`, `throw`,
-  `wall:<side>`, `explode`, `burst` (heavy shake) and `respawn` events (used by the UI click-test harness; silent
-  when unset).
+  `drop` (release fall), `wall:<side>`, `explode`, `burst` (heavy shake) and `respawn` events (used by the UI
+  click-test harness; silent when unset).
 
 ### Command line (same exe)
 
@@ -558,18 +622,24 @@ pwsh -File .\port\suspicion\tools\ui-click-test.ps1 -Scenario all
 
 Scenarios: `mods-remove`, `nav` (all 22 pages), `controls`, `models` (sliders, blends, `custom.toml`, preset
 untouched), `extras` (cursor snow pops via `SUSPICION_FX_LOG`, seasonal toggle + edge luma, tint swatch, slime
-drag, 6-reversal partial shake tolerated, 10-reversal shake explosion, flick throw → wall collision + splat +
-respawn at pre-grab home, double-click, right-click, disabled inert + idle-static checks, 1240×850 layout,
-restart persistence), `seasons` (all four `SUSPICION_SEASON` overrides vs a seasonal-off baseline),
+tray, drag, 6-reversal partial shake tolerated, 10-reversal shake explosion, flick throw → wall collision + splat +
+respawn in the tray, release always falls, double-click, right-click, disabled inert + idle-static checks,
+1240×850 layout, restart persistence), `seasons` (all four `SUSPICION_SEASON` overrides vs a seasonal-off baseline),
 `season-selector` (Settings > Extras season segments, persistence and `--plan --json` env propagation),
 `scanner` (Quick/Full/folder/zip/cancel/clear on a seeded store, store left byte-identical), `music`
 (cold-start lazy WebView2 host, source chips, Local/SoundCloud/Spotify flows, link validation, Clear link,
-Escape/outside-click, layout at 1240×850), `music-account` (Spotify account card states, in-app Client ID
-save/reject, Connect/Disconnect with `SUSPICION_SPOTIFY_AUTH_STUB`, corrupt token, Client ID change clears the
-token), `preflight` (valid/broken/warnings stores, exit codes, Home preflight lines), `sessions` (seeded
+Escape/outside-click, layout at 1240×850), `music-account` (Spotify account card states Ready/Connecting/
+Connected/Limited/No Client ID, one-click Connect/Disconnect with
+`SUSPICION_SPOTIFY_AUTH_STUB` (`premium|free|denied|fail|network|timeout|invalid_client|rate-limited|limited`),
+collapsed built-in card, expandable custom Client ID editor + Save/toggle, invalid input copy, legacy
+`SpotifyClientId` normalization, token `ClientId` binding/reconcile, corrupt token, `SUSPICION_SPOTIFY_CLIENT_ID`
+custom/`off|none|0` behavior), `preflight` (valid/broken/warnings stores, exit codes, Home preflight lines), `sessions` (seeded
 `sessions.jsonl` aggregation, corrupt lines, recent cap, Home playtime line), `log-digest` (fixture log counts,
-priority findings, empty/missing cases), `mods-conflicts` (shared-file detection, amber `CONFLICT` pills) and
-`settings-backup` (backup file writes, prune to 10, two-click restore arming, invalid-backup fallback, re-sync).
+priority findings, empty/missing cases), `mods-conflicts` (shared-file detection, amber `CONFLICT` pills),
+`settings-backup` (backup file writes, prune to 10, two-click restore arming, invalid-backup fallback, re-sync) and
+`prepare-shaders` (Play gutter button/caption geometry at 1360×880 and 1240×850, stub `skip|done|fail|hang` flows,
+progress button + hover `Cancel`, click-to-cancel and process-tree kill, Native disabled caption, real
+`SuspicionVI.exe` skip path, fake-engine arg/env/teardown contract, no modal dialogs).
 Default `-Scenario all` runs every scenario; screenshots land in `-OutDir` (default
 `%TEMP%\suspicion-ui-test\shots`), with the isolated test store under `%TEMP%\suspicion-ui-test\store`.
 Music scenarios set `SUSPICION_MUSIC_HOST=off` and the auth stub so they run offline; pass
@@ -589,14 +659,16 @@ Get-FileHash -Algorithm SHA256 .\port\suspicion\SuspicionLauncher.exe,
 
 | File | Bytes | Built (UTC) | SHA-256 |
 |---|---|---|---|
-| `SuspicionLauncher.exe` | 70,408,005 | 2026-12-31 05:49:03 | `f4f1f64de8b74e257302789157853e96b6ae36fc282fa072c1bf51e22bc08c3d` |
+| `SuspicionLauncher.exe` | 70,442,791 | 2026-12-31 14:11:59 | `B6ABB424618779BBA8B8E925595BFC76FA0A3DAE58478EED2B1C26BFB5008489` |
 | `SuspicionVI.exe` | 49,100,800 | 2026-12-31 06:11:12 | `bbd6b088fc90782ee1e8cf9bdeaf396c1d846a69972d60e4ce7efc258db749a2` |
 | `suspect-classic.exe` (hardlink alias of `SuspicionVI.exe`) | 49,100,800 | 2026-12-31 06:11:12 | `bbd6b088fc90782ee1e8cf9bdeaf396c1d846a69972d60e4ce7efc258db749a2` |
 
 Automated suites on this build: CompatLab `scripts\test.ps1` **102/102 tests + 10/10 selftest**; engine UI
 `cargo test -p suspect-ingame-ui` **239 passed, 0 failed, 1 ignored** (the ignored test is the helper spawned by
-`forced_season_environment_overrides_the_calendar`); launcher UI click-test harness `ui-click-test.ps1 -Scenario all` **15 scenarios, PASS=585, FAIL=0** with
-`SuspicionLauncher.exe` at the hash above and `SuspicionVI.exe` beside it. Engine release build carries 5
+`forced_season_environment_overrides_the_calendar`); launcher UI click-test harness `prepare-shaders` scenario on
+`SuspicionLauncher.exe` at the hash above **PASS=85, FAIL=0** on a hidden desktop (3 hover-only checks skipped there —
+the hidden desktop has no cursor; hover `Cancel`/glow captured on the interactive desktop in `logs\prepare-shaders-shots\`);
+the full `-Scenario all` run was last green on the prior build. Engine release build carries 5
 pre-existing warnings (suspect-gpu dead code / suspect-hle libopus and extern declaration); all other builds are
 warning-clean.
 
@@ -623,18 +695,20 @@ warning-clean.
   Spotify session); both load their own pages/scripts inside the hidden WebView2 control and can be changed or
   blocked by SoundCloud/Spotify or by your network at any time. The launcher's offline tests cover the host
   lifecycle, link handling and account state machine with the host disabled and a stubbed sign-in; live
-  playback needs a real Spotify Client ID, a browser sign-in and the WebView2 Runtime, and was not exercised on
-  this machine. A Spotify Free account (or a developer app without Premium) stays on the 30-second embed
-  preview, and Spotify requires the developer app to be in Development Mode with your account added under
-  its User Management list (currently the owner plus up to five other users; check the dashboard). **Live-verify
-  caveat:** the Premium SDK path calls Spotify's Web API (`api.spotify.com`)
+  playback needs a browser sign-in, the WebView2 Runtime and Spotify's servers, and was not exercised on this
+  machine. One-click uses the shared public desktop ("keymaster") Client ID on `/login` (preferred port 8898);
+  whether Spotify's 2026 Web API still accepts it for `/login`, `/me` and the Web Playback SDK is a live-verify
+  item — if Spotify rejects or rate-limits the keymaster ID the card falls back to **LIMITED** (embed previews
+  still work) and shows the copy to paste an own Client ID. Expand **Use your own Client ID** on the card (or set
+  `SUSPICION_SPOTIFY_CLIENT_ID`) with a dashboard app (Development Mode, account added under User Management;
+  `/callback` on port 8000). A Spotify Free account stays on the 30-second embed preview. **Live-verify caveat:** the Premium SDK path calls Spotify's Web API (`api.spotify.com`)
   from the `https://music.local` origin; whether Spotify returns CORS headers for that custom origin has not
   been confirmed on a live Premium run (the launcher's C# Spotify transport helpers are the fallback if the
   browser blocks it).
 - Only tested on RTX 5060 8 GB / Core Ultra 5 225F / 16 GB / 1920×1080@240 Hz, Windows 11. AMD/Intel GPUs, HDR,
   ultrawide, and other resolutions are untested.
 - **Native (Suspect Native) launch is verified offline only.** The launcher's Native plan, INI writer, Fidelity 30
-  key set, frame-gen toggle, missing-starter/profile errors, parent/helper runtime matcher and close-stops-session
+  key set, frame-gen CLI (`--frame-gen on|off`), missing-starter/profile errors, parent/helper runtime matcher and close-stops-session
   behaviour are covered against a fake `SUSPICION_NATIVE_ROOT` tree and a 26-case matcher self-test; a live Native
   game start against the installed `%LOCALAPPDATA%\Suspect\native` and real saves was not exercised by the harness
   (the launcher shares the upstream `native\home`; every changed INI is backed up first). Native's own F1 menu

@@ -313,7 +313,8 @@ public sealed class EngineLauncher
         File.Move(tmp, configPath, overwrite: true);
     }
 
-    private Dictionary<string, string> BuildEnvironment(TomlView doc, bool noMods, string framesPath, bool seasonalFx, string seasonMode)
+    /// <summary>Shared by Classic Play and Prepare Shaders (precompile): stripped inherited env, store dirs, mods mirror and [overrides] so cache identity cannot drift.</summary>
+    private Dictionary<string, string> BuildClassicBaseEnvironment(TomlView doc, bool noMods)
     {
         // Inherited SUSPECT_*/VICTORY_*/VISE_*/SUSPICION_* are stripped so nothing leaks into the engine run.
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -330,8 +331,6 @@ public sealed class EngineLauncher
 
         env["SUSPECT_CACHE_DIR"] = _paths.CacheDir;
         env["SUSPECT_DATA_DIR"] = _paths.DataDir;
-        env["SUSPECT_SCREENSHOTS"] = _paths.ScreenshotsDir;
-        env["SUSPECT_BUG_REPORTS"] = _paths.ReportsDir;
         if (noMods)
         {
             env["SUSPECT_NO_MODS"] = "1";
@@ -342,6 +341,39 @@ public sealed class EngineLauncher
         {
             env["SUSPECT_MODS_DIR"] = _paths.ModsDir;
         }
+
+        return env;
+    }
+
+    private static void ApplyTomlOverrides(TomlView doc, Dictionary<string, string> env)
+    {
+        // [overrides] in the TOML are passed through as environment variables (upstream contract).
+        foreach (var (name, value) in doc.Section("overrides"))
+        {
+            var key = name.Trim().ToUpperInvariant();
+            if (key.Length == 0 || key.StartsWith("SUSPECT_CONFIG", StringComparison.Ordinal))
+                continue;
+            if (value.Length == 0)
+                env.Remove(key);
+            else
+                env[key] = value;
+        }
+    }
+
+    /// <summary>Environment for the hidden precompile child: same Classic Play identity (store dirs, mods, [overrides]) without Play-only extras.</summary>
+    public Dictionary<string, string> BuildClassicEnvironment(string toml, bool noMods)
+    {
+        var doc = TomlView.Parse(toml);
+        var env = BuildClassicBaseEnvironment(doc, noMods);
+        ApplyTomlOverrides(doc, env);
+        return env;
+    }
+
+    private Dictionary<string, string> BuildEnvironment(TomlView doc, bool noMods, string framesPath, bool seasonalFx, string seasonMode)
+    {
+        var env = BuildClassicBaseEnvironment(doc, noMods);
+        env["SUSPECT_SCREENSHOTS"] = _paths.ScreenshotsDir;
+        env["SUSPECT_BUG_REPORTS"] = _paths.ReportsDir;
 
         // Large OS pages cannot be handed back in small pieces; upstream leaves them off on 16 GB-or-less hosts.
         var lowMemory = doc.Get("graphics", "low_memory") ?? "auto";
@@ -372,18 +404,7 @@ public sealed class EngineLauncher
         env["SUSPECT_HOST_NAME"] = "suspect-classic.exe";
         env["SUSPECT_HOST_NAME_HOLD"] = "1";
 
-        // [overrides] in the TOML are passed through as environment variables (upstream contract).
-        foreach (var (name, value) in doc.Section("overrides"))
-        {
-            var key = name.Trim().ToUpperInvariant();
-            if (key.Length == 0 || key.StartsWith("SUSPECT_CONFIG", StringComparison.Ordinal))
-                continue;
-            if (value.Length == 0)
-                env.Remove(key);
-            else
-                env[key] = value;
-        }
-
+        ApplyTomlOverrides(doc, env);
         return env;
     }
 

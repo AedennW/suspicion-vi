@@ -111,7 +111,9 @@ folder. For experiments use `--workspace` with a scratch directory under `%TEMP%
 ## 4. Suspicion VI — build, run, test
 
 Suspicion VI lives under `port\suspicion\`. Full launcher/engine details, features (Play Options — Native/Classic
-engine switch and experimental 2x frame-generation toggle on Home, Models polygon sliders, slime pet, seasonal
+engine switch on Home, experimental 2x frame generation (`FrameGenEnabled` via `--frame-gen on|off`; the Graphics
+card edits `custom.toml` `fg_backend` / `fg_multiplier`), one-click Spotify Connect (bundled
+public Client ID sign-in plus an optional own dashboard Client ID), Models polygon sliders, slime pet, seasonal
 effects, music box with SoundCloud + Spotify online sources via WebView2, mods, saves, achievements reload, launch
 preflight checks, playtime session history, log triage digest, mod conflict scanner, settings backup/rollback, and
 the F10 overlay quality-of-life pack — modified-tab count pills, search match count, per-tab focus memory,
@@ -144,10 +146,15 @@ pwsh -File .\port\suspicion\tools\ui-click-test.ps1 -Scenario all
 - **Play Options** on Home switches between **Classic** (`SuspicionVI.exe`, NVIDIA only, `fidelity30.toml`, F10
   overlay, default) and **Native** (installed Suspect Native at `%LOCALAPPDATA%\Suspect\native` — starter
   `suspect-native.exe`, NVIDIA/AMD/Intel, Fidelity 30 written to its `settings.ini`/`menu_style.ini` with backups,
-  F1 menu). Both run 30 fps Fidelity 30; the frame-generation toggle (off by default) enables experimental 2x.
-  Settings persist as `EngineMode` and `FrameGenEnabled` in `config\launcher.json`; CLI flags `--engine-mode
+  F1 menu). Both run 30 fps Fidelity 30; experimental 2x frame generation is controlled by `FrameGenEnabled`
+  (CLI `--frame-gen on|off` or seeded `launcher.json`, shown read-only as the Home hero chip), while the
+  Graphics-page frame-generation card edits `custom.toml` `fg_backend` / `fg_multiplier` only.
+  `EngineMode` and `FrameGenEnabled` persist in `config\launcher.json`; CLI flags `--engine-mode
   classic|native` and `--frame-gen on|off` override per run (`--plan`, `--play`, `--preflight`), and
-  `--write-config [--engine-mode native]` selects which engine's settings it writes.
+  `--write-config [--engine-mode native]` selects which engine's settings it writes. A **Prepare Shaders**
+  button in the same Play gutter is Classic-only — it warms the shader pipeline cache ahead of time with
+  in-button progress and click-to-cancel, and stays disabled in Native (which prepares shaders automatically
+  during Play).
 - Other port tooling and verification notes live in `port\README.md` and `port\docs\`.
 - Runtime, saves and shader caches stay under `%LOCALAPPDATA%\SuspicionVI\` (override with `--store` or
   `SUSPICION_STORE`); `C:\Games\GTA6` is only ever read.

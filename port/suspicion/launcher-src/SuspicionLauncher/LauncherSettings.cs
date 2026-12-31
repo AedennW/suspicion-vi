@@ -108,18 +108,14 @@ public sealed class LauncherSettings
         loaded.MusicSource = MusicSources.Normalize(loaded.MusicSource);
         loaded.MusicExternalUrlSoundCloud = MusicSources.NormalizeSettingUrl(MusicSourceKind.SoundCloud, loaded.MusicExternalUrlSoundCloud);
         loaded.MusicExternalUrlSpotify = MusicSources.NormalizeSettingUrl(MusicSourceKind.Spotify, loaded.MusicExternalUrlSpotify);
+        // §C4: effective ID is env SUSPICION_SPOTIFY_CLIENT_ID > saved custom ID > bundled built-in ID.
+        // A legacy saved value equal to the built-in ID normalizes to null; valid custom IDs stay active.
         loaded.SpotifyClientId = MusicSources.NormalizeClientId(loaded.SpotifyClientId);
-        if (loaded.SpotifyClientId is null)
-        {
-            loaded.SpotifyDisplayName = null;
+        if (string.Equals(loaded.SpotifyClientId, SpotifyAuth.BuiltInClientId, StringComparison.Ordinal))
+            loaded.SpotifyClientId = null;
+        loaded.SpotifyDisplayName = MusicSources.NormalizeDisplayName(loaded.SpotifyDisplayName);
+        if (loaded.SpotifyDisplayName is null)
             loaded.SpotifyPremium = false;
-        }
-        else
-        {
-            loaded.SpotifyDisplayName = MusicSources.NormalizeDisplayName(loaded.SpotifyDisplayName);
-            if (loaded.SpotifyDisplayName is null)
-                loaded.SpotifyPremium = false;
-        }
         loaded.SeasonMode = NormalizeSeasonMode(loaded.SeasonMode);
         if (loaded.SlimeColor < 0 || loaded.SlimeColor > 3)
             loaded.SlimeColor = 0;

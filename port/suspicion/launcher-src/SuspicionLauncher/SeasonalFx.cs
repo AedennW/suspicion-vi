@@ -54,6 +54,13 @@ internal sealed partial class ShellView
     private const float SlimeThrowMaxSpeed = 1500f;
     private const float SlimeGravity = 1500f;
     private const float SlimeCell = 4f;
+    // Bottom-left tray that holds the slime's home; the slime always respawns here.
+    private const float SlimeBoxW = 124f;
+    private const float SlimeBoxH = 104f;
+    private const float SlimeBoxMargin = 10f;
+    private const float SlimeHomeOffY = 62f;
+    private const float SlimeClickWindow = 0.38f;
+    private const float SlimeClickFallDelay = 0.38f;
     // Body rows draw one cell below the anchor: the winter hat, scarf and glasses offsets are tuned to the 9-row layout.
     private const int SlimeRowOffset = 1;
     // Underdamped spring for the drop/respawn squash-stretch settle (rebounds once or twice, then rests).
@@ -139,26 +146,27 @@ internal sealed partial class ShellView
     private float _slimeX, _slimeY, _slimeNX = 0.955f, _slimeNY = 0.93f;
     private float _slimeW, _slimeH;
     private bool _slimePosInit;
+    private bool _slimeAtHome = true;
     private float _slimeGrowth;
     private float _petShake;
     private float _petShakeAt;
     private float _petShakeAccum;
     private int _petShakeDir;
     private float _petLastClickAt = -10f;
+    private bool _slimeFallPending;
+    private float _slimeFallAt;
     private bool _slimeEatDirty;
     private float _slimeEatSaveAt;
     private bool _petDragging;
     private float _petGrabX, _petGrabY;
     private float _petDragMoved;
     private float _petDownAt;
-    private float _petDragHomeNX = 0.955f, _petDragHomeNY = 0.93f;
     private float _petVelX, _petVelY;
     private float _petRawVelX, _petRawVelY;
     private float _petLastDragAt;
     private float _petDragLastX, _petDragLastY, _petDragLastAt;
     private float _petWarp;
     private float _petWarpPhase;
-    private float _respawnNX = 0.955f, _respawnNY = 0.93f;
 
     // Throw + wall splat state
     private bool _slimeThrown;
@@ -259,8 +267,8 @@ internal sealed partial class ShellView
     private void InitExtras()
     {
         _season = DetectSeason(_app.Settings.SeasonMode);
-        _slimeNX = Math.Clamp(_app.Settings.SlimeX ?? 0.955f, 0f, 1f);
-        _slimeNY = Math.Clamp(_app.Settings.SlimeY ?? 0.93f, 0f, 1f);
+        // Slime home is always the bottom-left tray; persisted SlimeX/SlimeY are ignored.
+        _slimeAtHome = true;
     }
 
     // ---------- animation ----------
@@ -870,6 +878,20 @@ internal sealed partial class ShellView
     }
 
     // ---------- slime pet ----------
+    private static RectangleF SlimeBoxRect(float w, float h)
+    {
+        var left = SidebarW + SlimeBoxMargin;
+        var top = MathF.Max(TopH + 4f, h - StatusH - SlimeBoxMargin - SlimeBoxH);
+        return new RectangleF(left, top, SlimeBoxW, SlimeBoxH);
+    }
+
+    private static void SlimeHomeAt(float w, float h, out float hx, out float hy)
+    {
+        var box = SlimeBoxRect(w, h);
+        hx = box.Left + box.Width * 0.5f;
+        hy = box.Top + SlimeHomeOffY;
+    }
+
     private void EnsureSlimePos(float w, float h)
     {
         if (w <= 10f || h <= 10f)
@@ -878,14 +900,69 @@ internal sealed partial class ShellView
             return;
         _slimeW = w;
         _slimeH = h;
+        var first = !_slimePosInit;
         _slimePosInit = true;
-        _slimeX = Math.Clamp(_slimeNX * w, SidebarW + 42f, Math.Max(SidebarW + 43f, w - 42f));
-        _slimeY = Math.Clamp(_slimeNY * h, TopH + 42f, Math.Max(TopH + 43f, h - StatusH - 32f));
+        SlimeHomeAt(w, h, out var homeX, out var homeY);
+        if (first || (_slimeAtHome && _slimeAlive && !_slimeThrown && !_petDragging && !_slimeFallPending))
+        {
+            _slimeX = homeX;
+            _slimeY = homeY;
+            _slimeNX = _slimeX / w;
+            _slimeNY = _slimeY / h;
+            _slimeAtHome = true;
+        }
+        else if (_slimeAlive)
+        {
+            _slimeX = Math.Clamp(_slimeX, SidebarW + 34f, Math.Max(SidebarW + 35f, w - 34f));
+            _slimeY = Math.Clamp(_slimeY, TopH + 42f, Math.Max(TopH + 43f, h - StatusH - 26f));
+            _slimeNX = Math.Clamp(_slimeX / w, 0f, 1f);
+            _slimeNY = Math.Clamp(_slimeY / h, 0f, 1f);
+        }
+    }
+
+    private void PlaceSlimeHome()
+    {
+        if (_logicalW <= 10f || _logicalH <= 10f)
+            return;
+        SlimeHomeAt(_logicalW, _logicalH, out var homeX, out var homeY);
+        _slimeX = homeX;
+        _slimeY = homeY;
+        _slimeNX = Math.Clamp(_slimeX / _logicalW, 0f, 1f);
+        _slimeNY = Math.Clamp(_slimeY / _logicalH, 0f, 1f);
+        _slimeAtHome = true;
+    }
+
+    private void DrawSlimeBox(Graphics g, float w, float h)
+    {
+        var box = SlimeBoxRect(w, h);
+        var x = MathF.Round(box.X);
+        var y = MathF.Round(box.Y);
+        var bw = MathF.Round(box.Width);
+        var bh = MathF.Round(box.Height);
+        // Pixel-art tray: drop shadow, steel rim, dark floor with a lit top lip and corner rivets.
+        _fxBrush.Color = Color.FromArgb(52, 0, 0, 0);
+        g.FillRectangle(_fxBrush, x + 4f, y + 5f, bw, bh);
+        _fxBrush.Color = Color.FromArgb(235, 82, 98, 124);
+        g.FillRectangle(_fxBrush, x, y, bw, bh);
+        _fxBrush.Color = Color.FromArgb(235, 28, 34, 46);
+        g.FillRectangle(_fxBrush, x + 4f, y + 4f, bw - 8f, bh - 8f);
+        _fxBrush.Color = Color.FromArgb(235, 20, 25, 35);
+        g.FillRectangle(_fxBrush, x + 4f, y + 8f, bw - 8f, bh - 12f);
+        _fxBrush.Color = Color.FromArgb(235, 116, 138, 170);
+        g.FillRectangle(_fxBrush, x + 4f, y + 4f, bw - 8f, 3f);
+        _fxBrush.Color = Color.FromArgb(235, 56, 68, 90);
+        g.FillRectangle(_fxBrush, x + 4f, y + bh - 12f, bw - 8f, 4f);
+        _fxBrush.Color = Color.FromArgb(235, 150, 170, 200);
+        g.FillRectangle(_fxBrush, x + 6f, y + 9f, 3f, 3f);
+        g.FillRectangle(_fxBrush, x + bw - 9f, y + 9f, 3f, 3f);
+        g.FillRectangle(_fxBrush, x + 6f, y + bh - 11f, 3f, 3f);
+        g.FillRectangle(_fxBrush, x + bw - 9f, y + bh - 11f, 3f, 3f);
     }
 
     private void DrawSlime(Graphics g, float w, float h, float now)
     {
         EnsureSlimePos(w, h);
+        DrawSlimeBox(g, w, h);
         if (_extrasInteractive)
             _extraHits.Add(new HitTarget("fx:pet", new RectangleF(_slimeX - 44f, _slimeY - 60f, 88f, 98f), () => { }, false));
         var colorIdx = Math.Clamp(_app.Settings.SlimeColor, 0, 3);
@@ -1236,6 +1313,9 @@ internal sealed partial class ShellView
             AdvanceThrownSlime(dt);
             return;
         }
+        // A plain click arms a short drop timer so a second click can still pop it in place.
+        if (_slimeFallPending && now >= _slimeFallAt)
+            BeginSlimeFall();
         if (_petShake > 0f && now - _petShakeAt > 1.4f)
             _petShake = Math.Max(0f, _petShake - dt * 1.6f);
         // Drop/respawn squash-stretch returns to rest on a damped spring; step clamped so a stalled frame stays stable.
@@ -1271,16 +1351,6 @@ internal sealed partial class ShellView
         }
     }
 
-    private void PlaceSlimeNormalized(float nx, float ny)
-    {
-        _slimeNX = Math.Clamp(nx, 0f, 1f);
-        _slimeNY = Math.Clamp(ny, 0f, 1f);
-        if (_logicalW <= 10f || _logicalH <= 10f)
-            return;
-        _slimeX = Math.Clamp(_slimeNX * _logicalW, SidebarW + 42f, Math.Max(SidebarW + 43f, _logicalW - 42f));
-        _slimeY = Math.Clamp(_slimeNY * _logicalH, TopH + 42f, Math.Max(TopH + 43f, _logicalH - StatusH - 32f));
-    }
-
     private void RespawnSlime()
     {
         FxLog("respawn");
@@ -1292,13 +1362,14 @@ internal sealed partial class ShellView
         _slimeGrowth = 0.35f;
         _petShake = 0f;
         _petLastClickAt = -10f;
+        _slimeFallPending = false;
         _petWarp = 0f;
         _petWarpPhase = 0f;
         _splatCount = 0;
         _slimeTrailAccum = 0f;
         _slimeSettle = 0.85f;       // lands squashed and springs back up
         _slimeSettleVel = 0f;
-        PlaceSlimeNormalized(_respawnNX, _respawnNY);
+        PlaceSlimeHome();
         SpawnSparks(_slimeX, _slimeY, 0, 10, 24f, 74f, 0.28f, 0.5f);
         SpawnSparks(_slimeX, _slimeY, SeasonParticleKind, 8, 24f, 74f, 0.28f, 0.5f);
     }
@@ -1695,6 +1766,7 @@ internal sealed partial class ShellView
         _splatBurst = burst;
         _petShake = 0f;
         _petLastClickAt = -10f;
+        _slimeFallPending = false;
         _slimeGrowth = 0f;
         _petDragging = false;
         _petWarp = 0f;
@@ -1705,16 +1777,10 @@ internal sealed partial class ShellView
         _slimeTrailAccum = 0f;
         if (Capture)
             Capture = false;
-        if (splat)
+        // Every death (wall/floor impact, drop, burst, pop) regrows in the bottom-left tray.
+        _slimeAtHome = false;
+        if (!splat)
         {
-            // Thrown slime comes back where it was picked up, not where it hit the wall.
-            _respawnNX = Math.Clamp(_petDragHomeNX, 0f, 1f);
-            _respawnNY = Math.Clamp(_petDragHomeNY, 0f, 1f);
-        }
-        else
-        {
-            _respawnNX = Math.Clamp(_slimeNX, 0f, 1f);
-            _respawnNY = Math.Clamp(_slimeNY, 0f, 1f);
             if (burst)
             {
                 // Heavy shake: slime blasts outward from the pet and coats the whole area around it.
@@ -1730,11 +1796,6 @@ internal sealed partial class ShellView
             }
         }
         _app.Settings.SlimeExplosions = Math.Min(9999, _app.Settings.SlimeExplosions + 1);
-        if (_logicalW > 10f && _logicalH > 10f)
-        {
-            _app.Settings.SlimeX = _respawnNX;
-            _app.Settings.SlimeY = _respawnNY;
-        }
         _app.SaveSettings();
         _seasonFlash = 1f;
         SpawnSlimeBurst(_slimeX, _slimeY);
@@ -1749,17 +1810,24 @@ internal sealed partial class ShellView
         if (!_app.Settings.SlimePet || !_extrasInteractive)
             return false;
         EnsureSlimePos(_logicalW > 10f ? _logicalW : ClientSize.Width / _dpi, _logicalH > 10f ? _logicalH : ClientSize.Height / _dpi);
-        if (!_slimeAlive || _slimeThrown)
-            return true; // swallow clicks on the puddle or mid-flight slime
         var now = (float)PaintClock.Elapsed.TotalSeconds;
+        if (_slimeThrown)
+        {
+            // Second click of a fast double-click on a just-released slime pops it mid-air.
+            if (_slimeAlive && now - _petLastClickAt < SlimeClickWindow)
+                ExplodeSlime();
+            return true;
+        }
+        if (!_slimeAlive)
+            return true; // swallow clicks on the puddle
+        _slimeFallPending = false;
+        _slimeAtHome = false;
         _petDragging = true;
         Capture = true;
         _petGrabX = _slimeX - pt.X;
         _petGrabY = _slimeY - pt.Y;
         _petDragMoved = 0f;
         _petDownAt = now;
-        _petDragHomeNX = Math.Clamp(_slimeNX, 0f, 1f);
-        _petDragHomeNY = Math.Clamp(_slimeNY, 0f, 1f);
         _petVelX = 0f;
         _petVelY = 0f;
         _petRawVelX = 0f;
@@ -1852,6 +1920,25 @@ internal sealed partial class ShellView
         Invalidate();
     }
 
+    private void BeginSlimeFall()
+    {
+        _slimeFallPending = false;
+        _slimeFallAt = 0f;
+        _slimeThrown = true;
+        _slimeVelX = 0f;
+        _slimeVelY = 0f;
+        _petWarp = 0.55f;
+        _slimeTrailAccum = 0f;
+        _slimeSettle = 0f;
+        _slimeSettleVel = 0f;
+        _petRawVelX = 0f;
+        _petRawVelY = 0f;
+        _petVelX = 0f;
+        _petVelY = 0f;
+        FxLog("drop");
+        Invalidate();
+    }
+
     private void EndPetDrag(bool allowThrow)
     {
         if (!_petDragging)
@@ -1860,30 +1947,51 @@ internal sealed partial class ShellView
         if (Capture)
             Capture = false;
         var now = (float)PaintClock.Elapsed.TotalSeconds;
-        // A capture steal or focus change is not a release gesture: drop in place, never launch.
-        if (allowThrow && _petDragMoved < 6f && now - _petDownAt < 0.4f)
+        // Capture loss / focus steal: immediate fall from the current spot, no launch logic.
+        if (!allowThrow)
         {
-            if (now - _petLastClickAt < 0.38f)
+            BeginSlimeFall();
+            return;
+        }
+        // No-drag click: arm a short drop timer so a second click can still pop in place.
+        if (_petDragMoved < 6f && now - _petDownAt < 0.4f)
+        {
+            if (now - _petLastClickAt < SlimeClickWindow)
             {
                 _petShake = 0f;
+                _slimeFallPending = false;
+                _slimeFallAt = 0f;
                 ExplodeSlime();
                 return;
             }
             _petLastClickAt = now;
+            _slimeFallPending = true;
+            _slimeFallAt = now + SlimeClickFallDelay;
+            _petWarp = 0f;
+            _petVelX = 0f;
+            _petVelY = 0f;
+            _petRawVelX = 0f;
+            _petRawVelY = 0f;
+            _slimeSettle = 0f;
+            _slimeSettleVel = 0f;
+            Invalidate();
+            return;
         }
         // Throw decision uses the raw pointer velocity from the last move right before mouse-up,
         // not the smoothed drag velocity, so a stale yank cannot fire after the hand has stopped.
         var sinceMove = now - _petLastDragAt;
-        var relX = allowThrow && sinceMove <= SlimeThrowReleaseWindow ? _petRawVelX : 0f;
-        var relY = allowThrow && sinceMove <= SlimeThrowReleaseWindow ? _petRawVelY : 0f;
+        var relX = sinceMove <= SlimeThrowReleaseWindow ? _petRawVelX : 0f;
+        var relY = sinceMove <= SlimeThrowReleaseWindow ? _petRawVelY : 0f;
         var speed = MathF.Sqrt(relX * relX + relY * relY);
-        if (allowThrow && _petDragMoved >= SlimeThrowMinDrag && speed >= SlimeThrowSpeed)
+        if (_petDragMoved >= SlimeThrowMinDrag && speed >= SlimeThrowSpeed)
         {
             // Raw release velocity sets the throw direction; a modest flick is lifted to the
             // minimum launch speed along that direction so it still crosses to a wall under gravity.
             var ux = relX / speed;
             var uy = relY / speed;
             var launch = Math.Clamp(speed * 1.2f, SlimeThrowMinLaunch, SlimeThrowMaxSpeed);
+            _slimeFallPending = false;
+            _slimeFallAt = 0f;
             _slimeThrown = true;
             _slimeVelX = Math.Clamp(ux * launch, -SlimeThrowMaxSpeed, SlimeThrowMaxSpeed);
             _slimeVelY = Math.Clamp(uy * launch, -SlimeThrowMaxSpeed, SlimeThrowMaxSpeed);
@@ -1895,19 +2003,9 @@ internal sealed partial class ShellView
             Invalidate();
             return;
         }
-        // Placed softly: squash on landing, scaled by how fast the pointer was moving on release.
-        var dropSpeed = MathF.Sqrt(_petVelX * _petVelX + _petVelY * _petVelY);
-        _slimeSettle = 0.32f + Math.Clamp(dropSpeed / 1600f, 0f, 0.5f);
-        _slimeSettleVel = 0f;
-        _petRawVelX = 0f;
-        _petRawVelY = 0f;
-        if (_logicalW > 10f && _logicalH > 10f)
-        {
-            _app.Settings.SlimeX = Math.Clamp(_slimeNX, 0f, 1f);
-            _app.Settings.SlimeY = Math.Clamp(_slimeNY, 0f, 1f);
-            _app.SaveSettings();
-        }
-        Invalidate();
+        // No soft placement: a real drag release without a flick drops straight down under gravity
+        // and splats on the floor (or wall), then regrows in the tray.
+        BeginSlimeFall();
     }
 
     // Called from Settings when the custom season picker changes; rebuilds particles/edges for the new palette.
@@ -1929,7 +2027,7 @@ internal sealed partial class ShellView
     {
         if (!_app.Settings.SlimePet)
         {
-            var wasThrownOrDead = _slimeThrown || !_slimeAlive;
+            var wasThrownOrDead = _slimeThrown || _slimeFallPending || !_slimeAlive;
             _petDragging = false;
             if (Capture)
                 Capture = false;
@@ -1937,6 +2035,8 @@ internal sealed partial class ShellView
             _petShakeDir = 0;
             _petShakeAccum = 0f;
             _petLastClickAt = -10f;
+            _slimeFallPending = false;
+            _slimeFallAt = 0f;
             _petWarp = 0f;
             _petVelX = 0f;
             _petVelY = 0f;
@@ -1953,7 +2053,7 @@ internal sealed partial class ShellView
             {
                 _slimeAlive = true;
                 _slimeDeadT = 0f;
-                PlaceSlimeNormalized(_respawnNX, _respawnNY);
+                PlaceSlimeHome();
             }
         }
         if (!_app.Settings.SeasonalFx)

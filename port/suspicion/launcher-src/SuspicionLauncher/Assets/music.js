@@ -21,6 +21,7 @@
   var SDK_UNAVAILABLE_ERROR = "Spotify playback isn't available right now — using preview mode.";
   var AUTH_ERROR = 'Spotify session expired — reconnect.';
   var NOT_PREMIUM_ERROR = 'Full Spotify playback needs Premium — playing preview.';
+  var RATE_LIMITED_ERROR = "Spotify is rate-limiting this Client ID — wait a moment or paste your own Client ID.";
 
   // ------------------------------------------------------------------ outbound bridge
 
@@ -756,6 +757,7 @@
       if (res.status === 403) { sdkError(gen, sp, 'not-premium', NOT_PREMIUM_ERROR); return; }
       if (res.status === 401) { sdkError(gen, sp, 'auth', AUTH_ERROR); return; }
       if (res.status === 404) { sdkError(gen, sp, 'playback-failed', LIBRARY_ERROR); return; }
+      if (res.status === 429) { sdkError(gen, sp, 'limited', RATE_LIMITED_ERROR); return; }
       sdkError(gen, sp, 'network', SP_NETWORK_ERROR);
     }).catch(function () {
       sp.startPending = false;
