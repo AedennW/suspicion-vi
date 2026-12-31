@@ -38,6 +38,8 @@ public static class Preflight
             CheckDiskFree(paths, settings),
             CheckStoreWritable(paths),
         };
+        if (CheckNativeEngine(settings) is { } native)
+            items.Add(native);
         var blockers = items.Count(i => !i.Ok && i.Blocking);
         var warnings = items.Count(i => !i.Ok && !i.Blocking);
         return new PreflightReport(blockers == 0, blockers, warnings, items);
@@ -56,6 +58,21 @@ public static class Preflight
         catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
             return new PreflightItem("game-exe", false, true, "Game folder cannot be read: " + ex.Message);
+        }
+    }
+
+    private static PreflightItem? CheckNativeEngine(LauncherSettings settings)
+    {
+        if (LauncherSettings.NormalizeEngineMode(settings.EngineMode) != "native")
+            return null;
+        try
+        {
+            var layout = NativeSettings.Resolve();
+            return new PreflightItem("native-engine", true, false, $"Native engine ready: {layout.StarterExe} (profile {Path.GetFileName(layout.ProfileDir)})");
+        }
+        catch (InvalidOperationException ex)
+        {
+            return new PreflightItem("native-engine", false, true, ex.Message);
         }
     }
 

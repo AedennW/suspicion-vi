@@ -16,6 +16,8 @@ public sealed class LauncherPaths
     public string CustomConfigFile => Path.Combine(ConfigDir, "custom.toml");
     public string SettingsFile => Path.Combine(ConfigDir, "launcher.json");
     public string CacheDir => Path.Combine(Root, "cache");
+    /// <summary>Native's own shader cache subtree; kept separate so clearing Classic's cache never clobbers Native's.</summary>
+    public string NativeCacheDir => Path.Combine(Root, "native-cache");
     public string DataDir => Path.Combine(Root, "data");
     public string LogsDir => Path.Combine(Root, "logs");
     public string ModsDir => Path.Combine(Root, "mods");

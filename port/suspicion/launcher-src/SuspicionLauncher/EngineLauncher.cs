@@ -21,7 +21,13 @@ public sealed record LaunchPlan(
     string LogPath,
     string StdoutPath,
     string FramesPath,
-    IReadOnlyList<string> Notes)
+    IReadOnlyList<string> Notes,
+    string EngineMode,
+    bool FrameGenEnabled,
+    string? NativeHome,
+    string? NativeProfileDir,
+    string? SettingsIni,
+    string? MenuStyleIni)
 {
     public string ToJson() => JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
 
@@ -31,10 +37,22 @@ public sealed record LaunchPlan(
         {
             "Suspicion VI launch plan",
             $"  preset        : {PresetId} ({PresetName})",
+            $"  engine mode   : {EngineMode}",
+            $"  frame gen     : {(FrameGenEnabled ? "on · 2x (experimental)" : "off")}",
             $"  engine        : {EngineExe}",
             $"  game exe      : {GameExe}",
             $"  game dir      : {GameDir}",
             $"  config        : {ConfigPath}",
+        };
+        if (EngineMode == "native")
+        {
+            lines.Add($"  native home   : {NativeHome}");
+            lines.Add($"  native profile: {NativeProfileDir}");
+            lines.Add($"  settings.ini  : {SettingsIni}");
+            lines.Add($"  menu_style.ini: {MenuStyleIni}");
+        }
+        lines.AddRange(new[]
+        {
             $"  progress file : {ProgressFile}",
             $"  console       : {Console}",
             $"  working dir   : {WorkingDirectory}",
@@ -43,7 +61,7 @@ public sealed record LaunchPlan(
             $"  frame times   : {FramesPath}",
             "  arguments     : " + string.Join(" ", Arguments.Select(Quote)),
             "  environment   :",
-        };
+        });
         foreach (var (k, v) in Env
                      .Where(p => p.Key.StartsWith("SUSPECT_", StringComparison.OrdinalIgnoreCase)
                                  || p.Key.StartsWith("VISE_", StringComparison.OrdinalIgnoreCase)
@@ -115,8 +133,12 @@ public sealed class EngineLauncher
         return beside;
     }
 
-    public LaunchPlan BuildPlan(PresetInfo preset, string gameDir, string? engineOverride = null, bool noMods = false, bool noSeedCache = false, string? configTomlOverride = null, bool seasonalFx = true, string seasonMode = "auto")
+    public LaunchPlan BuildPlan(PresetInfo preset, string gameDir, string? engineOverride = null, bool noMods = false, bool noSeedCache = false, string? configTomlOverride = null, bool seasonalFx = true, string seasonMode = "auto", string engineMode = "classic", bool frameGen = false)
     {
+        var mode = LauncherSettings.NormalizeEngineMode(engineMode);
+        if (mode == "native")
+            return BuildNativePlan(preset, gameDir, noMods, frameGen);
+
         _paths.EnsureDirectories();
 
         var engineExe = ResolveEngineExe(engineOverride);
@@ -127,6 +149,8 @@ public sealed class EngineLauncher
         var gameExe = ResolveGameExe(gameDirFull);
         var configPath = _paths.ConfigFile;
         var toml = configTomlOverride ?? preset.Toml;
+        if (frameGen)
+            toml = ApplyClassicFrameGen(toml);
 
         // Persist the effective TOML before the engine reads it.
         WriteConfigText(toml, configPath);
@@ -184,10 +208,102 @@ public sealed class EngineLauncher
             logPath,
             stdoutPath,
             framesPath,
-            notes);
+            notes,
+            "classic",
+            frameGen,
+            null,
+            null,
+            null,
+            null);
     }
 
-    public static void WriteConfig(PresetInfo preset, string configPath) => WriteConfigText(preset.Toml, configPath);
+    /// <summary>Frame-gen 2x on Classic: effective TOML only (config\custom.toml is never rewritten).</summary>
+    public static string ApplyClassicFrameGen(string toml)
+    {
+        toml = CustomToml.Set(toml, "graphics", "fg_backend", CustomToml.Str("dlss_ngx"));
+        toml = CustomToml.Set(toml, "graphics", "fg_multiplier", CustomToml.Str("2x"));
+        return toml;
+    }
+
+    /// <summary>
+    /// Native plan: starter runs the game with the preset console and Native's own env contract. Never writes
+    /// Native's INIs (the writer runs on Play / --write-config only); missing starter or profile fails closed.
+    /// </summary>
+    private LaunchPlan BuildNativePlan(PresetInfo preset, string gameDir, bool noMods, bool frameGen)
+    {
+        var layout = NativeSettings.Resolve();
+        var gameDirFull = Path.GetFullPath(string.IsNullOrWhiteSpace(gameDir) ? DefaultGameDir : gameDir);
+        var gameExe = ResolveGameExe(gameDirFull);
+        var gameExeDir = Path.GetDirectoryName(gameExe) ?? gameDirFull;
+        var doc = TomlView.Parse(preset.Toml);
+        var console = doc.Get("meta", "console") ?? "series-x";
+
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        {
+            var key = (string)entry.Key;
+            if (key.StartsWith("SUSPECT_", StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith("VISE_", StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith("VICTORY_", StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith("SUSPICION_", StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith("HUSTLER_", StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith("POLKA_", StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith("VIRAGE_", StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith("BENCHMARK_", StringComparison.OrdinalIgnoreCase)
+                || key.StartsWith("BENCHFLIGHT_", StringComparison.OrdinalIgnoreCase))
+                continue;
+            env[key] = (string?)entry.Value ?? string.Empty;
+        }
+        env["SUSPECT_NATIVE_HOME"] = layout.HomeDir;
+        env["SUSPECT_NATIVE_GAME_DIR"] = gameExeDir;
+        env["SUSPECT_NATIVE_CACHE_DIR"] = _paths.NativeCacheDir;
+        env["SUSPECT_NATIVE_UPDATE_CHECK"] = "0";
+        env["SUSPECT_NATIVE_PRELOAD_WINDOW"] = "0";
+        if (noMods)
+            env["SUSPECT_NATIVE_NO_MODS"] = "1";
+        else
+            env["SUSPECT_NATIVE_MODS_DIR"] = _paths.ModsDir;
+
+        var gpu = NativeSettings.CurrentGpuName();
+        var nvidia = NativeSettings.IsNvidiaGpu(gpu);
+        var rtx = NativeSettings.IsNvidiaRtxGpu(gpu);
+        var notes = new List<string>();
+        if (!File.Exists(gameExe))
+            notes.Add($"MISSING game executable: {gameExe}. Place the game files in {gameDirFull} or set the game folder.");
+        if (noMods)
+            notes.Add("Mods disabled (SUSPECT_NATIVE_NO_MODS=1).");
+        var note = $"Native engine: Fidelity 30 (30 fps cap, frame generation off, {(rtx ? "DLSS" : "FSR")} Quality)";
+        if (frameGen)
+            note += "; frame gen 2x (experimental)";
+        notes.Add(note);
+
+        return new LaunchPlan(
+            preset.Id,
+            preset.Name,
+            layout.StarterExe,
+            layout.Root,
+            gameExe,
+            gameExeDir,
+            layout.SettingsIni,
+            string.Empty,
+            console,
+            layout.Root,
+            ["run", gameExe, "--console", console],
+            env,
+            string.Empty,
+            string.Empty,
+            string.Empty,
+            notes,
+            "native",
+            frameGen,
+            layout.HomeDir,
+            layout.ProfileDir,
+            layout.SettingsIni,
+            layout.MenuStyleIni);
+    }
+
+    public static void WriteConfig(PresetInfo preset, string configPath, bool frameGen = false) =>
+        WriteConfigText(frameGen ? ApplyClassicFrameGen(preset.Toml) : preset.Toml, configPath);
 
     public static void WriteConfigText(string toml, string configPath)
     {
@@ -277,6 +393,9 @@ public sealed class EngineLauncher
         if (!File.Exists(plan.GameExe))
             throw new FileNotFoundException($"Game executable not found: {plan.GameExe}. The game files must be in {plan.GameDir} (read-only).");
 
+        if (plan.EngineMode == "native")
+            return StartNative(plan, onOutput);
+
         Directory.CreateDirectory(_paths.LogsDir);
         Directory.CreateDirectory(_paths.StateDir);
         try { File.Delete(_paths.ProgressFile); } catch (IOException) { }
@@ -339,6 +458,214 @@ public sealed class EngineLauncher
     public static void WaitForExit(RunningGame run, Process process)
     {
         process.WaitForExit();
+    }
+
+    /// <summary>The generated Native game program: Native builds and starts it under `native\` inside the root.</summary>
+    public static string NativeRuntimePath(LaunchPlan plan) =>
+        Path.Combine(plan.EngineDir, "native", NativeSettings.StarterName);
+
+    /// <summary>
+    /// Finds the running Native game program like upstream native.rs game_among: a named process (current or legacy)
+    /// running the exact image &lt;root&gt;\native\&lt;name&gt;, accepted only when its parent is the followed starter or
+    /// is not a Native helper running &lt;root&gt;\&lt;name&gt;. Never by window title.
+    /// </summary>
+    public static Process? FindNativeRuntime(LaunchPlan plan, int? excludePid = null)
+    {
+        var snapshot = NativeProcessTable.SnapshotNamed();
+        var id = NativeRuntimeMatcher.FindRuntimeId(snapshot, plan.EngineDir, starterPid: excludePid, excludePid: excludePid);
+        if (id is null)
+            return null;
+        try
+        {
+            var process = Process.GetProcessById(id.Value);
+            if (process.HasExited)
+            {
+                process.Dispose();
+                return null;
+            }
+            return process;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    public sealed record NativeWaitResult(int ExitCode, bool GameStarted, bool Stopped, string? Error);
+
+    /// <summary>
+    /// Follows a Native launch like upstream native.rs: the starter may exit after ~10 s while the generated game
+    /// program keeps running. The runtime is matched by FindNativeRuntime (exact image path plus the upstream
+    /// game_among parent/helper filter), so helper-started compile children never count as the game. Waits through
+    /// self-restarts (3 s window) and only fails when the starter exits without a runtime appearing.
+    /// </summary>
+    public static async Task<NativeWaitResult> WaitNativeAsync(
+        RunningGame run,
+        Action<int>? onGameAttached = null,
+        Func<bool>? stopRequested = null,
+        int pollMs = 500,
+        int graceMs = 10_000,
+        int restartMs = 3_000,
+        CancellationToken ct = default)
+    {
+        var starter = run.Process;
+        Process? runtime = null;
+        var started = false;
+        DateTime? starterExitUtc = null;
+        var starterCode = 0;
+
+        static (bool Exited, int Code) Probe(Process? p)
+        {
+            if (p is null)
+                return (true, -1);
+            try
+            {
+                if (!p.HasExited)
+                    return (false, 0);
+                return (true, p.ExitCode);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+            {
+                return (true, -1);
+            }
+        }
+
+        try
+        {
+            while (true)
+            {
+                if (ct.IsCancellationRequested || stopRequested?.Invoke() == true)
+                {
+                    StopNative(run.Plan, run.Process);
+                    return new NativeWaitResult(0, started, true, null);
+                }
+
+                if (runtime is null)
+                {
+                    runtime = FindNativeRuntime(run.Plan, starter.Id);
+                    if (runtime is not null)
+                    {
+                        started = true;
+                        onGameAttached?.Invoke(runtime.Id);
+                    }
+                    else
+                    {
+                        if (starterExitUtc is null)
+                        {
+                            var (sExited, sCode) = Probe(starter);
+                            if (sExited)
+                            {
+                                starterExitUtc = DateTime.UtcNow;
+                                starterCode = sCode;
+                            }
+                        }
+                        if (starterExitUtc is { } exitAt)
+                        {
+                            var grace = starterCode == 0 ? graceMs : Math.Min(restartMs, graceMs);
+                            if ((DateTime.UtcNow - exitAt).TotalMilliseconds >= grace)
+                            {
+                                var message = starterCode == 0
+                                    ? "Native starter exited without starting the game."
+                                    : $"Native starter exited without starting the game (exit code {starterCode}).";
+                                return new NativeWaitResult(starterCode, false, false, message);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    var (rExited, rCode) = Probe(runtime);
+                    if (rExited)
+                    {
+                        try { runtime.Dispose(); } catch (InvalidOperationException) { }
+                        runtime = null;
+                        // F1 restart: Native replaces its game program; allow a short window for the new process.
+                        var deadline = DateTime.UtcNow.AddMilliseconds(restartMs);
+                        Process? next = null;
+                        while (next is null && DateTime.UtcNow < deadline)
+                        {
+                            next = FindNativeRuntime(run.Plan, starter.Id);
+                            if (next is null)
+                            {
+                                try { await Task.Delay(200, ct).ConfigureAwait(false); }
+                                catch (OperationCanceledException) { return new NativeWaitResult(0, started, true, null); }
+                            }
+                        }
+                        if (next is null)
+                            return new NativeWaitResult(rCode, true, false, null);
+                        runtime = next;
+                        onGameAttached?.Invoke(next.Id);
+                    }
+                }
+
+                try { await Task.Delay(pollMs, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException)
+                {
+                    StopNative(run.Plan, run.Process);
+                    return new NativeWaitResult(0, started, true, null);
+                }
+            }
+        }
+        finally
+        {
+            runtime?.Dispose();
+        }
+    }
+
+    /// <summary>Stops a Native session: starter tree while alive, plus the generated runtime tree (never by title).</summary>
+    public static void StopNative(LaunchPlan plan, Process? starter = null)
+    {
+        if (starter is not null)
+            Stop(starter);
+        for (var i = 0; i < 10; i++)
+        {
+            using var runtime = FindNativeRuntime(plan, starter?.Id);
+            if (runtime is null)
+                break;
+            Stop(runtime);
+            if (runtime.HasExited)
+                break;
+        }
+    }
+
+    private RunningGame StartNative(LaunchPlan plan, Action<string>? onOutput)
+    {
+        Directory.CreateDirectory(_paths.StateDir);
+        var psi = new ProcessStartInfo
+        {
+            FileName = plan.EngineExe,
+            WorkingDirectory = plan.WorkingDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = false,
+            RedirectStandardError = false,
+            RedirectStandardInput = false,
+        };
+        foreach (var arg in plan.Arguments)
+            psi.ArgumentList.Add(arg);
+        psi.Environment.Clear();
+        foreach (var (k, v) in plan.Env)
+            psi.Environment[k] = v;
+
+        var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        if (!process.Start())
+            throw new InvalidOperationException($"Failed to start {plan.EngineExe}.");
+
+        var session = new
+        {
+            pid = process.Id,
+            startedUtc = DateTimeOffset.UtcNow.ToString("O"),
+            preset = plan.PresetId,
+            engine = plan.EngineExe,
+            gameExe = plan.GameExe,
+            config = plan.ConfigPath,
+            log = string.Empty,
+            frames = string.Empty,
+            engineMode = "native",
+        };
+        File.WriteAllText(_paths.SessionFile, JsonSerializer.Serialize(session, new JsonSerializerOptions { WriteIndented = true }));
+        onOutput?.Invoke($"Started {Path.GetFileName(plan.EngineExe)} pid {process.Id}");
+        return new RunningGame(process.Id, plan, process);
     }
 
     /// <summary>Asks the game window to close (WM_CLOSE), then kills the engine tree if it does not exit in time.</summary>

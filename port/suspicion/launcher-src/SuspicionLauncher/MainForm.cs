@@ -30,8 +30,9 @@ public sealed partial class MainForm : Form
     internal bool Busy { get; private set; }
     internal string StatusText { get; private set; } = "Ready.";
     internal string? Toast { get; private set; }
-    internal bool IsRunning => _process is { HasExited: false };
-    internal int? RunningPid => _process is { HasExited: false } p ? p.Id : null;
+    internal bool IsRunning => _nativeSession || _process is { HasExited: false };
+    internal bool NativeSession => _nativeSession;
+    internal int? RunningPid => _nativeRuntime is { HasExited: false } rt ? rt.Id : _process is { HasExited: false } p ? p.Id : null;
     internal TimeSpan Elapsed => _startedUtc is { } t ? DateTime.UtcNow - t : TimeSpan.Zero;
     internal string? ProgressMessage { get; private set; }
     internal DetailedFrameStats? Detailed { get; private set; }
@@ -52,6 +53,13 @@ public sealed partial class MainForm : Form
 
     private Process? _process;
     private LaunchPlan? _plan;
+    private bool _nativeSession;
+    private Process? _nativeRuntime;
+    private DateTime? _nativeStarterExitUtc;
+    private int _nativeStarterExitCode;
+    private DateTime? _nativeRestartDeadline;
+    private int _nativeLastExitCode;
+    private bool _nativeStopRequested;
     private DateTime? _startedUtc;
     private DateTime? _benchmarkUntil;
     private bool _benchmarkFinishing;
@@ -167,6 +175,17 @@ public sealed partial class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        // Design §3: closing the launcher stops a Native session (runtime tree + starter tree while building) before
+        // the window exits. Classic close behavior is unchanged.
+        if (_plan is { EngineMode: "native" } nativePlan)
+        {
+            _nativeStopRequested = true;
+            var starter = _process;
+            try { EngineLauncher.StopNative(nativePlan, starter); }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException or IOException)
+            {
+            }
+        }
         SaveSettings();
         base.OnFormClosing(e);
     }
@@ -832,36 +851,54 @@ public sealed partial class MainForm : Form
             var gameDir = Settings.GameDir;
             var noMods = !Settings.ModsEnabled;
             var seed = Settings.SeedCache;
+            var engineMode = LauncherSettings.NormalizeEngineMode(Settings.EngineMode);
+            var frameGen = Settings.FrameGenEnabled;
 
             var seasonalFx = Settings.SeasonalFx;
             var seasonMode = Settings.SeasonMode;
-            var plan = await Task.Run(() => Engine.BuildPlan(preset, gameDir, null, noMods, !seed, overrideToml, seasonalFx, seasonMode));
+            var plan = await Task.Run(() => Engine.BuildPlan(preset, gameDir, null, noMods, !seed, overrideToml, seasonalFx, seasonMode, engineMode, frameGen));
             if (!File.Exists(plan.GameExe))
                 throw new FileNotFoundException($"Game executable not found: {plan.GameExe}\r\nPut the game files there or choose another folder in Settings.");
 
-            if (seed && CacheSeeder.IsCacheEmpty(Paths.CacheDir))
+            if (plan.EngineMode == "native")
             {
-                StatusText = "Seeding shader cache from the existing store...";
+                StatusText = "Writing Fidelity 30 to Native settings...";
                 _view.Refresh();
-                var seedResult = await Task.Run(() => CacheSeeder.SeedIfNeeded(Paths, true, msg => BeginInvoke(() => StatusText = msg)));
-                if (!string.IsNullOrWhiteSpace(seedResult.Detail))
-                    _logLines.Insert(0, seedResult.Detail);
+                await Task.Run(() => NativeSettings.ApplyFidelity30(Paths, frameGen));
+            }
+            else
+            {
+                if (seed && CacheSeeder.IsCacheEmpty(Paths.CacheDir))
+                {
+                    StatusText = "Seeding shader cache from the existing store...";
+                    _view.Refresh();
+                    var seedResult = await Task.Run(() => CacheSeeder.SeedIfNeeded(Paths, true, msg => BeginInvoke(() => StatusText = msg)));
+                    if (!string.IsNullOrWhiteSpace(seedResult.Detail))
+                        _logLines.Insert(0, seedResult.Detail);
+                }
+
+                StatusText = "Checking NVIDIA shader heap profile...";
+                _view.Refresh();
+                var (state, _) = await Task.Run(() =>
+                {
+                    var ok = ShaderHeap.Ensure(plan.EngineExe, msg => BeginInvoke(() => { _logLines.Add(msg); if (_logLines.Count > 400) _logLines.RemoveAt(0); }), out var m);
+                    return (ok, m);
+                });
+                HeapState = state ? ShaderHeap.State.Set : ShaderHeap.State.NotSet;
             }
 
-            StatusText = "Checking NVIDIA shader heap profile...";
-            _view.Refresh();
-            var (state, _) = await Task.Run(() =>
-            {
-                var ok = ShaderHeap.Ensure(plan.EngineExe, msg => BeginInvoke(() => { _logLines.Add(msg); if (_logLines.Count > 400) _logLines.RemoveAt(0); }), out var m);
-                return (ok, m);
-            });
-            HeapState = state ? ShaderHeap.State.Set : ShaderHeap.State.NotSet;
-
-            StatusText = "Starting engine...";
+            StatusText = plan.EngineMode == "native" ? "Starting Native engine..." : "Starting engine...";
             _view.Refresh();
             var run = await Task.Run(() => Engine.Start(plan));
             _process = run.Process;
             _plan = plan;
+            _nativeSession = plan.EngineMode == "native";
+            _nativeRuntime = null;
+            _nativeStarterExitUtc = null;
+            _nativeStarterExitCode = 0;
+            _nativeRestartDeadline = null;
+            _nativeLastExitCode = 0;
+            _nativeStopRequested = false;
             _startedUtc = DateTime.UtcNow;
             _benchmarkUntil = null;
             _benchmarkFinishing = false;
@@ -877,7 +914,9 @@ public sealed partial class MainForm : Form
             Detailed = null;
             LiveFrames = null;
             ProgressMessage = null;
-            StatusText = $"Running {Path.GetFileName(plan.EngineExe)} · pid {run.Pid}";
+            StatusText = plan.EngineMode == "native"
+                ? $"Starting Native engine · starter pid {run.Pid}"
+                : $"Running {Path.GetFileName(plan.EngineExe)} · pid {run.Pid}";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or FileNotFoundException or ArgumentException or System.ComponentModel.Win32Exception)
         {
@@ -894,6 +933,12 @@ public sealed partial class MainForm : Form
 
     internal async Task StartBenchmarkAsync()
     {
+        if (LauncherSettings.NormalizeEngineMode(Settings.EngineMode) == "native")
+        {
+            StatusText = "Benchmark is Classic-only — switch to Classic in Play Options.";
+            _view.Refresh();
+            return;
+        }
         if (Busy || IsRunning)
             return;
         if (BlockedByPreflight())
@@ -958,6 +1003,15 @@ public sealed partial class MainForm : Form
 
     internal async Task StopAsync()
     {
+        if (_plan is { EngineMode: "native" } nativePlan)
+        {
+            _nativeStopRequested = true;
+            StatusText = "Closing Native game...";
+            _view.Refresh();
+            var starter = _process;
+            await Task.Run(() => EngineLauncher.StopNative(nativePlan, starter));
+            return;
+        }
         var proc = _process;
         if (proc is null)
             return;
@@ -984,7 +1038,11 @@ public sealed partial class MainForm : Form
             _view.Refresh();
         }
         var proc = _process;
-        if (proc is not null)
+        if (_plan is { EngineMode: "native" } nativePlan)
+        {
+            PollNative(nativePlan, ref invalidate);
+        }
+        else if (proc is not null)
         {
             bool exited;
             int code = -1;
@@ -1044,6 +1102,131 @@ public sealed partial class MainForm : Form
         }
     }
 
+    /// <summary>
+    /// Native lifetime state machine: the starter exits ~10 s after the game begins while the generated runtime
+    /// (<root>\native\suspect-native.exe) keeps running. Poll for the runtime, survive the starter's exit, allow a
+    /// 3 s self-restart window when the runtime exits, and finish with the runtime's exit code.
+    /// </summary>
+    private void PollNative(LaunchPlan plan, ref bool invalidate)
+    {
+        var starter = _process;
+        var starterAlive = false;
+        if (starter is not null)
+        {
+            try { starterAlive = !starter.HasExited; }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+            {
+                starterAlive = false;
+            }
+        }
+
+        if (_nativeStopRequested)
+        {
+            var rt = _nativeRuntime ?? EngineLauncher.FindNativeRuntime(plan, starter?.Id);
+            if (rt is not null && !IsExited(rt))
+            {
+                EngineLauncher.Stop(rt);
+            }
+            if (!starterAlive && (rt is null || IsExited(rt)))
+            {
+                rt?.Dispose();
+                FinishSession(0);
+                invalidate = true;
+            }
+            return;
+        }
+
+        if (_nativeRuntime is null && _nativeRestartDeadline is null)
+        {
+            var rt = EngineLauncher.FindNativeRuntime(plan, starter?.Id);
+            if (rt is not null)
+            {
+                _nativeRuntime = rt;
+                StatusText = $"Running Native · pid {rt.Id} · Fidelity 30";
+                invalidate = true;
+            }
+            else if (!starterAlive)
+            {
+                if (_nativeStarterExitUtc is null)
+                {
+                    _nativeStarterExitUtc = DateTime.UtcNow;
+                    try { _nativeStarterExitCode = starter?.ExitCode ?? -1; }
+                    catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { _nativeStarterExitCode = -1; }
+                }
+                var grace = _nativeStarterExitCode == 0 ? 10.0 : 3.0;
+                if ((DateTime.UtcNow - _nativeStarterExitUtc.Value).TotalSeconds >= grace)
+                {
+                    var failure = _nativeStarterExitCode == 0
+                        ? "Native starter exited without starting the game."
+                        : $"Native starter exited without starting the game (exit code {_nativeStarterExitCode}).";
+                    FinishSession(_nativeStarterExitCode, failure);
+                    invalidate = true;
+                    return;
+                }
+                StatusText = "Native starter exited · waiting for the game...";
+                invalidate = true;
+            }
+            else
+            {
+                StatusText = $"Starting Native engine · {Ui.FormatDuration(Elapsed)}";
+                invalidate = true;
+            }
+            return;
+        }
+
+        if (_nativeRuntime is not null)
+        {
+            bool exited;
+            var code = -1;
+            try
+            {
+                exited = _nativeRuntime.HasExited;
+                if (exited)
+                    code = _nativeRuntime.ExitCode;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+            {
+                exited = true;
+            }
+            if (exited)
+            {
+                _nativeRuntime.Dispose();
+                _nativeRuntime = null;
+                _nativeLastExitCode = code;
+                _nativeRestartDeadline = DateTime.UtcNow.AddSeconds(3);
+            }
+            else
+            {
+                StatusText = $"Running Native · {Ui.FormatDuration(Elapsed)} · Fidelity 30" + (Settings.FrameGenEnabled ? " · frame gen 2x" : string.Empty);
+            }
+            invalidate = true;
+            return;
+        }
+
+        if (_nativeRestartDeadline is { } deadline)
+        {
+            var rt = EngineLauncher.FindNativeRuntime(plan, starter?.Id);
+            if (rt is not null)
+            {
+                _nativeRuntime = rt;
+                _nativeRestartDeadline = null;
+                StatusText = $"Running Native · pid {rt.Id} · Fidelity 30";
+            }
+            else if (DateTime.UtcNow >= deadline)
+            {
+                _nativeRestartDeadline = null;
+                FinishSession(_nativeLastExitCode);
+            }
+            invalidate = true;
+        }
+    }
+
+    private static bool IsExited(Process p)
+    {
+        try { return p.HasExited; }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { return true; }
+    }
+
     private void PollMusicGameState()
     {
         if (++_musicPollTicks < 6)
@@ -1073,7 +1256,7 @@ public sealed partial class MainForm : Form
     {
         try
         {
-            foreach (var name in new[] { Path.GetFileNameWithoutExtension(EngineLauncher.GameExeName), Path.GetFileNameWithoutExtension(EngineLauncher.EngineExeName) })
+            foreach (var name in new[] { Path.GetFileNameWithoutExtension(EngineLauncher.GameExeName), Path.GetFileNameWithoutExtension(EngineLauncher.EngineExeName), Path.GetFileNameWithoutExtension(NativeSettings.StarterName) })
             {
                 var processes = Process.GetProcessesByName(name);
                 var any = processes.Length > 0;
@@ -1089,14 +1272,15 @@ public sealed partial class MainForm : Form
         return false;
     }
 
-    private void FinishSession(int code)
+    private void FinishSession(int code, string? nativeStartFailure = null)
     {
         var proc = _process;
         _process = null;
         var plan = _plan;
         _plan = null;
         var wasBenchmark = BenchmarkActive;
-        if (plan is not null)
+        var wasNative = _nativeSession || plan?.EngineMode == "native";
+        if (plan is not null && plan.EngineMode != "native")
         {
             Detailed = FrameStats.TryReadDetailed(plan.FramesPath) ?? Detailed;
             LiveFrames = FrameStats.TryRead(plan.FramesPath) ?? LiveFrames;
@@ -1105,15 +1289,25 @@ public sealed partial class MainForm : Form
         {
             try { proc.Dispose(); } catch (InvalidOperationException) { }
         }
+        if (_nativeRuntime is not null)
+        {
+            try { _nativeRuntime.Dispose(); } catch (InvalidOperationException) { }
+            _nativeRuntime = null;
+        }
+        _nativeSession = false;
+        _nativeStarterExitUtc = null;
+        _nativeRestartDeadline = null;
+        _nativeStopRequested = false;
         var elapsed = _startedUtc is { } t ? DateTime.UtcNow - t : TimeSpan.Zero;
         if (_startedUtc is { } started)
         {
             var ended = DateTime.UtcNow;
+            var sessionPreset = wasNative ? "native-fidelity30" : plan?.PresetId ?? Settings.Preset;
             SessionLog.Append(Paths, new SessionEntry(
                 started.ToString("O", CultureInfo.InvariantCulture),
                 ended.ToString("O", CultureInfo.InvariantCulture),
                 Math.Max(0, (ended - started).TotalSeconds),
-                plan?.PresetId ?? Settings.Preset,
+                sessionPreset,
                 wasBenchmark ? "benchmark" : "play",
                 code));
             RefreshSessions();
@@ -1136,7 +1330,10 @@ public sealed partial class MainForm : Form
         _benchmarkUntil = null;
         _startedUtc = null;
         RefreshLogDigest(ActiveLogPath);
-        StatusText = $"Session ended · exit {code}" + (avg is { } a ? $" · real avg {a.ToString("0.0", CultureInfo.InvariantCulture)} fps" : string.Empty) + (wasBenchmark ? " · benchmark saved" : string.Empty);
+        if (nativeStartFailure is not null)
+            StatusText = nativeStartFailure;
+        else
+            StatusText = $"Session ended · exit {code}" + (avg is { } a ? $" · real avg {a.ToString("0.0", CultureInfo.InvariantCulture)} fps" : string.Empty) + (wasBenchmark ? " · benchmark saved" : string.Empty);
     }
 
     private static string BuildBenchmarkSummary(DetailedFrameStats d, int seconds)
@@ -1321,7 +1518,7 @@ public sealed partial class MainForm : Form
         try
         {
             var preset = CurrentPreset;
-            var plan = Engine.BuildPlan(preset, Settings.GameDir, null, !Settings.ModsEnabled, !Settings.SeedCache, CustomActive ? EffectiveToml : null, Settings.SeasonalFx, Settings.SeasonMode);
+            var plan = Engine.BuildPlan(preset, Settings.GameDir, null, !Settings.ModsEnabled, !Settings.SeedCache, CustomActive ? EffectiveToml : null, Settings.SeasonalFx, Settings.SeasonMode, LauncherSettings.NormalizeEngineMode(Settings.EngineMode), Settings.FrameGenEnabled);
             Clipboard.SetText(plan.ToText());
             Notify("Launch plan copied to clipboard.");
         }
@@ -1383,7 +1580,7 @@ public sealed partial class MainForm : Form
         try
         {
             var preset = CurrentPreset;
-            var plan = Engine.BuildPlan(preset, Settings.GameDir, null, !Settings.ModsEnabled, !Settings.SeedCache, CustomActive ? EffectiveToml : null, Settings.SeasonalFx, Settings.SeasonMode);
+            var plan = Engine.BuildPlan(preset, Settings.GameDir, null, !Settings.ModsEnabled, !Settings.SeedCache, CustomActive ? EffectiveToml : null, Settings.SeasonalFx, Settings.SeasonMode, LauncherSettings.NormalizeEngineMode(Settings.EngineMode), Settings.FrameGenEnabled);
             return plan.ToText();
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException or FileNotFoundException)

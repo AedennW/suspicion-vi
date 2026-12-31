@@ -48,13 +48,17 @@ internal sealed partial class ShellView
         Paragraph(g, "Fidelity 30: the engine's Best picture (8 GB class) profile tuned on RTX 5060 8 GB, Core Ultra 5 225F and 16 GB RAM: medium shadows, trees, imposters and fur, LOD scale 0.75, 30 fps cap, frame generation off.",
             c.X + 200, c.Y + 130, textW, 11.5f, Brand.Text2, 2, 3f);
 
+        var nativeMode = LauncherSettings.NormalizeEngineMode(_app.Settings.EngineMode) == "native";
+        var frameGenOn = _app.Settings.FrameGenEnabled;
         var chipX = c.X + 200;
         var chipY = c.Y + 176;
-        foreach (var (text, col) in new[] { ("30 FPS CAP", seasonal ? brandAccent : Brand.Cyan), ("FRAME GEN OFF", Brand.Green), ("DLSS QUALITY", Brand.Text2), ("GREY-HAIR FIX", seasonal ? brandAccent2 : Brand.Lavender) })
+        foreach (var (text, col) in new[] { ("30 FPS CAP", seasonal ? brandAccent : Brand.Cyan), (frameGenOn ? "FRAME GEN ON" : "FRAME GEN OFF", frameGenOn ? Brand.Amber : Brand.Green), ("DLSS QUALITY", Brand.Text2), ("GREY-HAIR FIX", seasonal ? brandAccent2 : Brand.Lavender) })
         {
             Ui.Pill(g, chipX, chipY, text, col, Brand.Alpha(col, 0.11f), 9.2f, 9f, 22f);
             chipX += Ui.PillWidth(g, text, 9.2f, 9f) + 8f;
         }
+
+        DrawPlayOptions(g, c, nativeMode, frameGenOn);
 
         var running = _app.IsRunning;
         var playRect = new RectangleF(c.X + 200, c.Y + 214, 248, 54);
@@ -66,15 +70,19 @@ internal sealed partial class ShellView
         {
             Button(g, "home:play", playRect, _app.Busy ? "STARTING..." : "PLAY", "primary", "play", !_app.Busy, () => _ = _app.LaunchAsync(), 15f);
         }
-        Button(g, "home:bench", new RectangleF(playRect.Right + 12, c.Y + 222, 150, 38), "Benchmark", "outline", "performance", !_app.Busy && !running, () => SetPage(Pages.Performance), 11.5f);
+        Button(g, "home:bench", new RectangleF(playRect.Right + 12, c.Y + 222, 150, 38), "Benchmark", "outline", "performance", !_app.Busy && !running && !nativeMode, () => SetPage(Pages.Performance), 11.5f);
 
         var stateLine = running
-            ? (_app.BenchmarkActive
-                ? $"Benchmark capture running · uncapped · frame gen {_app.Val("graphics", "fg_backend")}"
-                : $"Engine pid {_app.RunningPid} · cap {FormatCap(_app.ValInt("display", "frame_rate", 30))} · frame gen {_app.Val("graphics", "fg_backend")} · hair tables {( _app.ValBool("graphics", "hair_tile_shadows", true) ? "on" : "off")}")
+            ? (_app.NativeSession || nativeMode
+                ? $"Native · pid {_app.RunningPid?.ToString() ?? "--"} · Fidelity 30 · frame gen {(frameGenOn ? "on · 2x" : "off")}"
+                : _app.BenchmarkActive
+                    ? $"Benchmark capture running · uncapped · frame gen {_app.Val("graphics", "fg_backend")}"
+                    : $"Engine pid {_app.RunningPid} · cap {FormatCap(_app.ValInt("display", "frame_rate", 30))} · frame gen {_app.Val("graphics", "fg_backend")} · hair tables {( _app.ValBool("graphics", "hair_tile_shadows", true) ? "on" : "off")}")
             : _app.Busy
                 ? _app.StatusText
-                : $"Ready · {Path.GetFileName(_app.Engine.ResolveEngineExe())} · profile {(_app.CustomActive ? "custom.toml" : _app.CurrentPreset.Id + ".toml")}";
+                : nativeMode
+                    ? $"Ready · Native (suspect-native.exe) · Fidelity 30 · frame gen {(frameGenOn ? "on · 2x" : "off")}"
+                    : $"Ready · {Path.GetFileName(_app.Engine.ResolveEngineExe())} · profile {(_app.CustomActive ? "custom.toml" : _app.CurrentPreset.Id + ".toml")}";
         Typo.Draw(g, Fit(g, stateLine, 11f, textW + 160), c.X + 202, c.Y + 282, Typo.Font(11f), running ? Brand.Green : Brand.Text3);
 
         // ---- right: live session panel ----
@@ -84,27 +92,29 @@ internal sealed partial class ShellView
         var px = panel.X + 22;
         var py = panel.Y + 18;
         var det = _app.Detailed;
-        var showLive = running && det?.AvgFps is not null;
+        var nativeLive = running && (nativeMode || _app.NativeSession);
+        var showLive = running && !nativeLive && det?.AvgFps is not null;
         var showLast = !running && _app.Settings.LastAvgFps is not null;
         var big = showLive ? det!.AvgFps!.Value : showLast ? _app.Settings.LastAvgFps!.Value : (double?)null;
-        Typo.Tracked(g, running ? (showLive ? "REAL FPS · LIVE" : "WAITING FOR FRAMES") : "LAST SESSION AVG", px, py, 9.2f, Brand.Text3, 1.2f);
+        Typo.Tracked(g, running ? (nativeLive ? "NATIVE SESSION" : showLive ? "REAL FPS · LIVE" : "WAITING FOR FRAMES") : "LAST SESSION AVG", px, py, 9.2f, Brand.Text3, 1.2f);
         var bigText = big is { } b ? b.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : "--";
         Typo.Draw(g, bigText, px, py + 14, Typo.Font(58f, FontStyle.Bold, Typo.Display), big is null ? Brand.Muted : Brand.Text);
         var bw = Typo.Width(g, bigText, 58f, FontStyle.Bold, Typo.Display);
-        Typo.Draw(g, "fps", px + bw + 8, py + 52, Typo.Font(13f), Brand.Text3);
-        var liveLabel = running ? (_app.BenchmarkActive ? "BENCHMARK" : "LIVE") : "IDLE";
-        var liveColor = running ? (_app.BenchmarkActive ? Brand.Amber : Brand.Green) : Brand.Text3;
+        Typo.Draw(g, nativeLive ? string.Empty : "fps", px + bw + 8, py + 52, Typo.Font(13f), Brand.Text3);
+        var liveLabel = running ? (nativeLive ? "NATIVE" : _app.BenchmarkActive ? "BENCHMARK" : "LIVE") : "IDLE";
+        var liveColor = running ? (_app.BenchmarkActive && !nativeLive ? Brand.Amber : Brand.Green) : Brand.Text3;
         var lw = Ui.PillWidth(g, liveLabel, 9.2f, 9f, dot: true);
         Ui.Pill(g, panel.Right - 18 - lw, py + 2, liveLabel, liveColor, Brand.Alpha(liveColor, 0.12f), 9.2f, 9f, 22f, dot: true);
 
         var spark = new RectangleF(px, py + 104, panel.Width - 44, 76);
-        DrawSpark(g, spark, det?.BlockFps, _app.ValInt("display", "frame_rate", 30), running);
+        DrawSpark(g, spark, det?.BlockFps, _app.ValInt("display", "frame_rate", 30), running && !nativeLive,
+            nativeLive ? "Native engine has no frame-time file — live FPS is Classic-only." : null);
 
         var cap = _app.ValInt("display", "frame_rate", 30);
         var colW = (panel.Width - 44) / 3f;
         var sy = py + 196;
-        var frameMs = showLive && det?.AvgFps is { } af && af > 0 ? (1000.0 / af).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " ms" : showLast && _app.Settings.LastAvgFps is { } lf && lf > 0 ? (1000.0 / lf).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " ms" : "--";
-        var low = showLive ? det?.Low1PctFps : _app.Settings.LastLow1PctFps;
+        var frameMs = nativeLive ? "--" : showLive && det?.AvgFps is { } af && af > 0 ? (1000.0 / af).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " ms" : showLast && _app.Settings.LastAvgFps is { } lf && lf > 0 ? (1000.0 / lf).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " ms" : "--";
+        var low = nativeLive ? null : showLive ? det?.Low1PctFps : _app.Settings.LastLow1PctFps;
         Stat(g, new RectangleF(px, sy, colW - 6, 42), "FRAME", frameMs, Brand.Text, 15f);
         Stat(g, new RectangleF(px + colW, sy, colW - 6, 42), "1% LOW", low is { } l ? l.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : "--", Brand.Cyan, 15f);
         Stat(g, new RectangleF(px + colW * 2, sy, colW - 6, 42), running ? "SESSION" : "CAP", running ? Ui.FormatDuration(_app.Elapsed) : FormatCap(cap), Brand.Text, 15f);
@@ -120,7 +130,91 @@ internal sealed partial class ShellView
 
     private static string FormatCap(int cap) => cap <= 0 ? "uncapped" : $"{cap} fps";
 
-    private void DrawSpark(Graphics g, RectangleF r, IReadOnlyList<double>? data, int cap, bool running)
+    /// <summary>
+    /// Home / Play left gutter: engine switch (Native | Classic) and frame-gen toggle. Placement is
+    /// width-independent below the brand mark; both controls lock while the launcher is busy or a game runs.
+    /// </summary>
+    private void DrawPlayOptions(Graphics g, RectangleF c, bool nativeMode, bool frameGenOn)
+    {
+        var enabled = !_app.Busy && !_app.IsRunning;
+        Typo.Tracked(g, "PLAY OPTIONS", c.X + 22, c.Y + 190, 8.2f, Brand.Text3, 1.3f);
+
+        var outer = new RectangleF(c.X + 22, c.Y + 204, 168, 32);
+        Ui.FillRound(g, outer, 9, Brand.Void);
+        Ui.StrokeRound(g, outer, 9, Brand.LineSoft, 1f);
+        var selAccent = _app.Settings.SeasonalFx ? Brand.SeasonAccent(_season) : Brand.Cyan;
+        var options = new[] { ("native", "Native", "home:engine:native"), ("classic", "Classic", "home:engine:classic") };
+        for (var i = 0; i < options.Length; i++)
+        {
+            var (key, label, id) = options[i];
+            var sr = new RectangleF(c.X + 25 + i * 81, c.Y + 207, 81, 26);
+            var selected = nativeMode == (key == "native");
+            var glow = enabled ? Glow(id) : 0f;
+            if (selected)
+            {
+                Ui.FillRound(g, sr, 7, Brand.Mix(Brand.Overlay, Brand.Hover, glow * 0.5f));
+                Ui.StrokeRound(g, sr, 7, Brand.Alpha(selAccent, 0.55f), 1f);
+            }
+            else if (glow > 0.01f)
+            {
+                Ui.FillRound(g, sr, 7, Brand.Alpha(Brand.Hover, glow * 0.6f));
+            }
+            var fs = 11.5f;
+            while (fs > 9f && Typo.Width(g, label, fs, selected ? FontStyle.Bold : FontStyle.Regular) > sr.Width - 8)
+                fs -= 0.5f;
+            var font = Typo.Font(fs, selected ? FontStyle.Bold : FontStyle.Regular);
+            Typo.Draw(g, label, sr.X, sr.Y + (sr.Height - font.GetHeight(g)) / 2f - 0.5f, font,
+                selected ? selAccent : enabled ? Brand.Mix(Brand.Text2, Brand.Text, glow) : Brand.Muted, StringAlignment.Center, sr.Width);
+            if (enabled)
+            {
+                var picked = key;
+                Hit(id, sr, () =>
+                {
+                    _app.Settings.EngineMode = picked;
+                    _app.SaveSettings();
+                    Refresh();
+                });
+            }
+        }
+
+        var hint1 = Fit(g, "Native: NVIDIA / AMD / Intel", 7.5f, 168);
+        var hint2 = Fit(g, "Classic: NVIDIA only", 7.5f, 168);
+        Typo.Draw(g, hint1, c.X + 22, c.Y + 238, Typo.Font(7.5f), Brand.Text3);
+        Typo.Draw(g, hint2, c.X + 22, c.Y + 249, Typo.Font(7.5f), Brand.Text3);
+
+        var row = new RectangleF(c.X + 22, c.Y + 266, 168, 28);
+        var rowGlow = enabled ? Glow("home:frame-gen") : 0f;
+        if (rowGlow > 0.01f)
+            Ui.FillRound(g, row, 8, Brand.Alpha(Brand.Hover, rowGlow * 0.45f));
+        var rowLabel = frameGenOn ? "Frame gen: On · 2x" : "Frame gen: Off";
+        Typo.Draw(g, rowLabel, row.X + 10, row.Y + (row.Height - 14f) / 2f, Typo.Font(9.5f),
+            enabled ? Brand.Mix(Brand.Text2, Color.White, rowGlow * 0.7f) : Brand.Muted);
+        var pill = new RectangleF(row.Right - 42, row.Y + 5, 32, 18);
+        if (frameGenOn)
+        {
+            Ui.FillRoundGradient(g, pill, 9, Brand.Mix(Brand.Cyan, Color.White, rowGlow * 0.25f), Brand.Green, 0f);
+            Ui.StrokeRound(g, pill, 9, Brand.Alpha(Brand.Green, 0.55f), 1f);
+        }
+        else
+        {
+            Ui.FillRound(g, pill, 9, Brand.Alpha(Brand.Void, 0.85f));
+            Ui.StrokeRound(g, pill, 9, Brand.Alpha(Brand.Line, 0.95f), 1f);
+        }
+        var knobX = frameGenOn ? pill.Right - 16 : pill.X + 2;
+        using (var knob = new SolidBrush(frameGenOn ? Color.White : Brand.Mix(Brand.Text3, Brand.Text, rowGlow)))
+            g.FillEllipse(knob, knobX, pill.Y + 2, 14, 14);
+        if (enabled)
+        {
+            Hit("home:frame-gen", row, () =>
+            {
+                _app.Settings.FrameGenEnabled = !_app.Settings.FrameGenEnabled;
+                _app.SaveSettings();
+                Refresh();
+            });
+        }
+    }
+
+    private void DrawSpark(Graphics g, RectangleF r, IReadOnlyList<double>? data, int cap, bool running, string? emptyText = null)
     {
         Ui.FillRound(g, r, 8, Brand.Alpha(Brand.Void, 0.55f));
         using var grid = new Pen(Brand.Alpha(Brand.Line, 0.7f), 1f);
@@ -132,7 +226,7 @@ internal sealed partial class ShellView
         var points = data is null ? [] : data.TakeLast(90).ToList();
         if (points.Count < 2)
         {
-            Typo.Draw(g, running ? "Collecting frame timeline..." : "Frame timeline appears while the game runs.", r.X + 10, r.Y + r.Height / 2f - 8, Typo.Font(10.5f), Brand.Text3);
+            Typo.Draw(g, emptyText ?? (running ? "Collecting frame timeline..." : "Frame timeline appears while the game runs."), r.X + 10, r.Y + r.Height / 2f - 8, Typo.Font(10.5f), Brand.Text3);
             return;
         }
         var max = Math.Max(35.0, points.Max() * 1.08);

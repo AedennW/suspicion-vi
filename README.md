@@ -110,12 +110,13 @@ folder. For experiments use `--workspace` with a scratch directory under `%TEMP%
 
 ## 4. Suspicion VI — build, run, test
 
-Suspicion VI lives under `port\suspicion\`. Full launcher/engine details, features (Models polygon sliders, slime pet,
-seasonal effects, music box with SoundCloud + Spotify online sources via WebView2, mods, saves, achievements
-reload, launch preflight checks, playtime session history, log triage digest, mod conflict scanner, settings
-backup/rollback, and the F10 overlay quality-of-life pack — modified-tab count pills, search match count,
-per-tab focus memory, pending-restart Review navigator, `R` reset-to-default and the `H` controls reference),
-store layout, CLI, reference Fidelity 30 profile and limitations are in **`port\suspicion\README.md`**.
+Suspicion VI lives under `port\suspicion\`. Full launcher/engine details, features (Play Options — Native/Classic
+engine switch and experimental 2x frame-generation toggle on Home, Models polygon sliders, slime pet, seasonal
+effects, music box with SoundCloud + Spotify online sources via WebView2, mods, saves, achievements reload, launch
+preflight checks, playtime session history, log triage digest, mod conflict scanner, settings backup/rollback, and
+the F10 overlay quality-of-life pack — modified-tab count pills, search match count, per-tab focus memory,
+pending-restart Review navigator, `R` reset-to-default and the `H` controls reference), store layout, CLI,
+reference Fidelity 30 profile and limitations are in **`port\suspicion\README.md`**.
 
 ```powershell
 # launcher only (no Rust toolchain needed)
@@ -140,6 +141,13 @@ pwsh -File .\port\suspicion\tools\ui-click-test.ps1 -Scenario all
 - The engine is **not a native port**: it runs the game's own x64 code against your installed game files.
 - The **Fidelity 30** preset targets 30 fps on the reference 8 GB build with frame generation off; the launcher
   exposes a Models page for polygon-detail sliders, a draggable killable slime pet, seasonal effects and more.
+- **Play Options** on Home switches between **Classic** (`SuspicionVI.exe`, NVIDIA only, `fidelity30.toml`, F10
+  overlay, default) and **Native** (installed Suspect Native at `%LOCALAPPDATA%\Suspect\native` — starter
+  `suspect-native.exe`, NVIDIA/AMD/Intel, Fidelity 30 written to its `settings.ini`/`menu_style.ini` with backups,
+  F1 menu). Both run 30 fps Fidelity 30; the frame-generation toggle (off by default) enables experimental 2x.
+  Settings persist as `EngineMode` and `FrameGenEnabled` in `config\launcher.json`; CLI flags `--engine-mode
+  classic|native` and `--frame-gen on|off` override per run (`--plan`, `--play`, `--preflight`), and
+  `--write-config [--engine-mode native]` selects which engine's settings it writes.
 - Other port tooling and verification notes live in `port\README.md` and `port\docs\`.
 - Runtime, saves and shader caches stay under `%LOCALAPPDATA%\SuspicionVI\` (override with `--store` or
   `SUSPICION_STORE`); `C:\Games\GTA6` is only ever read.

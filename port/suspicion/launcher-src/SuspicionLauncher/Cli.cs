@@ -35,6 +35,7 @@ public static class Cli
         public bool Sessions;
         public bool LogDigest;
         public bool ModsConflicts;
+        public bool NativeRuntimeSelftest;
         public bool Json;
         public bool Detach;
         public bool NoSeedCache;
@@ -43,9 +44,11 @@ public static class Cli
         public string? GameDir;
         public string? Engine;
         public string? Store;
+        public string? EngineMode;
+        public string? FrameGen;
     }
 
-    public static int Run(string[] args)
+    public static async Task<int> Run(string[] args)
     {
         AttachParentConsole();
         try
@@ -80,6 +83,7 @@ public static class Cli
                 case "--sessions": opt.Sessions = true; break;
                 case "--log-digest": opt.LogDigest = true; break;
                 case "--mods-conflicts": opt.ModsConflicts = true; break;
+                case "--native-runtime-selftest": opt.NativeRuntimeSelftest = true; break;
                 case "--json": opt.Json = true; break;
                 case "--detach": opt.Detach = true; break;
                 case "--no-seed-cache": opt.NoSeedCache = true; break;
@@ -88,6 +92,8 @@ public static class Cli
                 case "--game-dir": opt.GameDir = Next(a); break;
                 case "--engine": opt.Engine = Next(a); break;
                 case "--store": opt.Store = Next(a); break;
+                case "--engine-mode": opt.EngineMode = Next(a); break;
+                case "--frame-gen": opt.FrameGen = Next(a); break;
                 default:
                     Console.Error.WriteLine($"Unknown option: {a}");
                     Console.Error.WriteLine("Run with --help for usage.");
@@ -125,6 +131,8 @@ public static class Cli
                 }
                 return 0;
             }
+            if (opt.NativeRuntimeSelftest)
+                return NativeRuntimeSelfTest.Run();
 
             var paths = LauncherPaths.Create(opt.Store);
 
@@ -170,10 +178,41 @@ public static class Cli
             var preset = PresetCatalog.Get(presetId);
             var gameDir = opt.GameDir ?? settings.GameDir;
 
+            string engineMode;
+            if (opt.EngineMode is not null)
+            {
+                var requested = opt.EngineMode.Trim().ToLowerInvariant();
+                if (requested is not ("classic" or "native"))
+                    throw new ArgumentException("--engine-mode must be classic or native");
+                engineMode = requested;
+            }
+            else
+            {
+                engineMode = LauncherSettings.NormalizeEngineMode(settings.EngineMode);
+            }
+
+            bool frameGen;
+            if (opt.FrameGen is not null)
+            {
+                var requested = opt.FrameGen.Trim().ToLowerInvariant();
+                if (requested is not ("on" or "off"))
+                    throw new ArgumentException("--frame-gen must be on or off");
+                frameGen = requested == "on";
+            }
+            else
+            {
+                frameGen = settings.FrameGenEnabled;
+            }
+
             if (opt.Preflight)
             {
                 if (opt.GameDir is not null)
                     settings.GameDir = gameDir;
+                // Explicit run-only overrides also apply to --preflight (never persisted).
+                if (opt.EngineMode is not null)
+                    settings.EngineMode = engineMode;
+                if (opt.FrameGen is not null)
+                    settings.FrameGenEnabled = frameGen;
                 var report = Preflight.Run(paths, settings);
                 Console.WriteLine(opt.Json ? report.ToJson() : Preflight.FormatText(report));
                 return report.Blockers == 0 ? 0 : 1;
@@ -181,16 +220,32 @@ public static class Cli
 
             if (opt.WriteConfig && !opt.Plan && !opt.Play)
             {
+                // --write-config defaults to Classic TOML regardless of the saved EngineMode (or --plan/--play):
+                // only an explicit --engine-mode native switches it to the Native writer, and only an explicit
+                // --frame-gen flag changes frame generation for the file written here.
+                var writeMode = opt.EngineMode is null ? "classic" : engineMode;
+                var writeFrameGen = opt.FrameGen is not null && frameGen;
                 paths.EnsureDirectories();
-                EngineLauncher.WriteConfig(preset, paths.ConfigFile);
-                Console.WriteLine($"Wrote {paths.ConfigFile} (preset {preset.Id})");
+                if (writeMode == "native")
+                {
+                    var applied = NativeSettings.ApplyFidelity30(paths, writeFrameGen);
+                    var gpu = applied.NvidiaRtx ? "NVIDIA RTX: DLSS Quality + hardware RT" : applied.Nvidia ? "NVIDIA: FSR Quality" : "FSR Quality";
+                    Console.WriteLine($"Wrote Native Fidelity 30 ({gpu}) for profile {Path.GetFileName(applied.Layout.ProfileDir)}");
+                    Console.WriteLine($"  settings.ini : {applied.Layout.SettingsIni}{(applied.ChangedFiles.Contains(applied.Layout.SettingsIni, StringComparer.OrdinalIgnoreCase) ? " (updated)" : " (unchanged)")}");
+                    Console.WriteLine($"  menu_style.ini: {applied.Layout.MenuStyleIni}{(applied.ChangedFiles.Contains(applied.Layout.MenuStyleIni, StringComparer.OrdinalIgnoreCase) ? " (updated)" : " (unchanged)")}");
+                    foreach (var backup in applied.Backups)
+                        Console.WriteLine($"  backup       : {backup}");
+                    return 0;
+                }
+                EngineLauncher.WriteConfig(preset, paths.ConfigFile, writeFrameGen);
+                Console.WriteLine($"Wrote {paths.ConfigFile} (preset {preset.Id}{(writeFrameGen ? ", frame gen on · 2x (experimental)" : string.Empty)})");
                 return 0;
             }
 
             if (opt.Plan || opt.Play)
             {
                 var launcher = new EngineLauncher(paths);
-                var plan = launcher.BuildPlan(preset, gameDir, opt.Engine, opt.NoMods, opt.NoSeedCache, seasonalFx: settings.SeasonalFx, seasonMode: settings.SeasonMode);
+                var plan = launcher.BuildPlan(preset, gameDir, opt.Engine, opt.NoMods, opt.NoSeedCache, seasonalFx: settings.SeasonalFx, seasonMode: settings.SeasonMode, engineMode: engineMode, frameGen: frameGen);
                 if (opt.Plan)
                 {
                     Console.WriteLine(opt.Json ? plan.ToJson() : plan.ToText());
@@ -200,21 +255,41 @@ public static class Cli
                 // --play
                 foreach (var note in plan.Notes)
                     Console.WriteLine($"note: {note}");
-                var seed = CacheSeeder.SeedIfNeeded(paths, !opt.NoSeedCache, msg => Console.WriteLine(msg));
-                if (!seed.Seeded && !string.IsNullOrWhiteSpace(seed.Detail) && !string.IsNullOrWhiteSpace(seed.Source))
-                    Console.WriteLine($"cache: {seed.Detail}");
+                if (plan.EngineMode == "native")
+                {
+                    var applied = NativeSettings.ApplyFidelity30(paths, plan.FrameGenEnabled);
+                    Console.WriteLine($"native: Fidelity 30 written to {applied.Layout.SettingsIni} and {applied.Layout.MenuStyleIni}");
+                }
+                else
+                {
+                    var seed = CacheSeeder.SeedIfNeeded(paths, !opt.NoSeedCache, msg => Console.WriteLine(msg));
+                    if (!seed.Seeded && !string.IsNullOrWhiteSpace(seed.Detail) && !string.IsNullOrWhiteSpace(seed.Source))
+                        Console.WriteLine($"cache: {seed.Detail}");
 
-                _ = ShaderHeap.Ensure(plan.EngineExe, msg => Console.WriteLine(msg), out _);
+                    _ = ShaderHeap.Ensure(plan.EngineExe, msg => Console.WriteLine(msg), out _);
+                }
 
                 var run = launcher.Start(plan, msg => Console.WriteLine(msg));
-                Console.WriteLine($"log: {plan.LogPath}");
-                Console.WriteLine($"frames: {plan.FramesPath}");
                 using var process = run.Process;
                 if (opt.Detach)
                 {
                     Console.WriteLine("detached; launcher will not wait for the game");
                     return 0;
                 }
+                if (plan.EngineMode == "native")
+                {
+                    Console.WriteLine("native engine starting; waiting for exit (Ctrl+C detaches, the game keeps running)");
+                    var result = await EngineLauncher.WaitNativeAsync(run, onGameAttached: pid => Console.WriteLine($"native game: pid {pid}")).ConfigureAwait(false);
+                    if (result.Error is not null)
+                    {
+                        Console.Error.WriteLine($"error: {result.Error}");
+                        return result.ExitCode != 0 ? result.ExitCode : 1;
+                    }
+                    Console.WriteLine($"exit code: {result.ExitCode}");
+                    return result.ExitCode == 0 ? 0 : 1;
+                }
+                Console.WriteLine($"log: {plan.LogPath}");
+                Console.WriteLine($"frames: {plan.FramesPath}");
                 Console.WriteLine("game running; waiting for exit (Ctrl+C detaches, the game keeps running)");
                 process.WaitForExit();
                 Console.WriteLine($"exit code: {process.ExitCode}");
@@ -258,6 +333,7 @@ public static class Cli
               SuspicionLauncher.exe --sessions [--json]   Print playtime totals and the last 10 runs
               SuspicionLauncher.exe --log-digest [--json] Print counts + top findings for the newest log
               SuspicionLauncher.exe --mods-conflicts [--json]  List files claimed by two or more mods
+              SuspicionLauncher.exe --native-runtime-selftest  Check Native runtime parent/helper matching (upstream tuples)
               SuspicionLauncher.exe --list-presets      List built-in presets
               SuspicionLauncher.exe --write-config      Write the selected preset to %LOCALAPPDATA%\SuspicionVI\config\suspect.toml
               SuspicionLauncher.exe --version           Print launcher version
@@ -266,6 +342,8 @@ public static class Cli
               --preset <id>         Preset id (default {PresetCatalog.DefaultId}; also {PresetCatalog.UncappedId})
               --game-dir <path>     GTA6 folder (or its game\\ subfolder) holding {EngineLauncher.GameExeName} (default {LauncherSettings.DefaultGameDir})
               --engine <path>       Override {EngineLauncher.EngineExeName} (default: beside this launcher)
+              --engine-mode <mode>  classic (SuspicionVI.exe, NVIDIA only) or native (Suspect Native, NVIDIA/AMD/Intel); run-only
+              --frame-gen <on|off>  Frame generation 2x (experimental); default off, run-only
               --store <path>        Override store root (default %LOCALAPPDATA%\SuspicionVI)
               --no-seed-cache       Do not copy the existing reference shader cache on first run
               --no-mods             Start with SUSPECT_NO_MODS=1 and no mods folder
@@ -273,7 +351,12 @@ public static class Cli
               --json                With --plan/--gpu/--preflight/--sessions/--log-digest/--mods-conflicts: machine-readable output
 
             Store (%LOCALAPPDATA%\SuspicionVI):
-              config\suspect.toml, config\launcher.json, cache\, data\, logs\, mods\, screenshots\, reports\, state\
+              config\suspect.toml, config\launcher.json, cache\, native-cache\, data\, logs\, mods\, screenshots\, reports\, state\
+
+            Engines (both run Fidelity 30, 30 fps cap, frame generation off by default):
+              Classic  our SuspicionVI.exe fork (NVIDIA only), config fidelity30.toml, F10 overlay
+              Native   installed Suspect Native starter (%LOCALAPPDATA%\Suspect\native\suspect-native.exe),
+                       writes Fidelity 30 to its settings.ini/menu_style.ini, F1 menu. Override root with SUSPICION_NATIVE_ROOT (tests).
             """);
     }
 }

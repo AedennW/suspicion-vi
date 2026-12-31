@@ -115,6 +115,46 @@ midnight-glass shell, 22 pages (including Models), music player, mod workflow an
   backup` (two-click arm within 5 s; walks newest→oldest for the first valid backup, then re-applies season,
   mods and music settings). Restoring never touches `state\music` or logs.
 
+### Play Options — Classic and Native engines
+
+Home / Play has a left-gutter **PLAY OPTIONS** block above the hero chips: an engine switch **Native | Classic**
+and a **Frame generation** row (off by default). Both persist in `config\launcher.json` as `EngineMode`
+(`"classic"` default, `"native"`) and `FrameGenEnabled` (`false` default); controls are disabled while a session
+is starting or running, and switching engine never writes any engine file — only PLAY / `--play` /
+`--write-config` does.
+
+- **Classic** (default) — our `SuspicionVI.exe` fork of Suspect Classic 3.1.0: **NVIDIA only** (GTX 16 / RTX 20+,
+  AVX2), runs `fidelity30.toml` with the F10 overlay. Benchmark is Classic-only.
+- **Native** — the installed upstream **Suspect Native** starter at `%LOCALAPPDATA%\Suspect\native\suspect-native.exe`
+  (**NVIDIA / AMD / Intel**, DX12 FL 12_0 / SM 6.6, own F1 menu). The launcher starts `suspect-native.exe run
+  <game exe> --console series-x` from the native root with `SUSPECT_NATIVE_HOME=<root>\home`,
+  `SUSPECT_NATIVE_GAME_DIR`, `SUSPECT_NATIVE_CACHE_DIR=<store>\native-cache`, `SUSPECT_NATIVE_UPDATE_CHECK=0`,
+  `SUSPECT_NATIVE_PRELOAD_WINDOW=0` (plus `SUSPECT_NATIVE_MODS_DIR` / `SUSPECT_NATIVE_NO_MODS=1` honouring
+  `--no-mods`), strips inherited `SUSPECT_*` / `VISE_*` / `VICTORY_*` / `SUSPICION_*`, and follows the generated
+  runtime `<root>\native\suspect-native.exe` (parent/helper-filtered like upstream `native.rs game_among`, so
+  first-start pipeline-compile helpers are never mistaken for the game). Missing starter or profile fails closed
+  with `Native engine not found: …` / `Native profile not initialised under …`; there is no silent Classic
+  fallback. Stop, or closing the launcher, kills the runtime tree and the starter tree while it is still alive.
+- **Fidelity 30 on both engines** — 30 fps cap, high-fidelity graphics, frame generation off. On Native the
+  launcher writes Fidelity 30 to the resolved profile `<root>\home\data\<8-hex>\settings.ini` (`[picture]`:
+  `frame_rate=30`, `frame_generation=off`, `upscaler=dlss`/`fsr`, `upscaler_mode=quality`, `ray_tracing=hardware`
+  on RTX else `off`, `ray_reconstruction=on` on RTX only, `reflex=boost` on NVIDIA only, `motion_blur` /
+  `vignette` / `aim_vignette=off`, `dlss_preset` / `rr_preset=default`, `neural_rendering=off`; `[untested]`:
+  38 non-vehicle quality keys from the research map) and `menu_style.ini` (`console=series-x`, `tearing=0`,
+  `aniso=16`). No `vehicle_*` key is ever written. Writes take a named mutex, back up each changed file to
+  `<store>\backups\native-<profile>-settings-<stamp>.ini` / `native-<profile>-menu-style-<stamp>.ini`,
+  replace atomically (temp + move), preserve BOM/CRLF,
+  comments and unrelated keys/sections, skip byte-identical rewrites, and refuse while the game or
+  `suspect-native.exe` is running. `--plan` never writes Native files. The offline key map lives in
+  `logs\native-classic-research.md`; the contract in `logs\play-options-design.md`.
+- **Frame generation (experimental 2x)** — off by default on both engines and never needed for the 30 fps cap
+  (the cap stays 30). On Classic the toggle is an in-memory effective-TOML override for that run
+  (`fg_backend="dlss_ngx"`, `fg_multiplier="2x"`; `suspect.toml` on disk is unchanged). On Native it writes
+  `frame_generation=2x` plus `frame_generator=dlss` (RTX) or `fsr`.
+- Test hook: `SUSPICION_NATIVE_ROOT` overrides the Native root for harness/CLI tests only; `--engine-mode
+  classic|native` and `--frame-gen on|off` override the saved Play Options for one run and are never persisted.
+  `--native-runtime-selftest` runs the Native parent/helper matching self-test (26 upstream tuples).
+
 ### Music — local files, SoundCloud and Spotify
 
 The rail's music key opens the music box. Three **source chips** at the top switch the player between
@@ -269,12 +309,13 @@ resize.
 - **Drag** with the left mouse button: follows the cursor clamped inside the window. While held it runs a jelly
   warp driven by pointer speed (up to ±26% width / ∓18% height squash-stretch plus a small rock) and wobbles
   while shaken. Releasing slowly/still persists the new normalised `SlimeX` / `SlimeY`.
-- **Throw**: releasing while moving above 380 logical px/s (at least 16 px of travel, released within 0.16 s of
-  the last move) launches the slime with the pointer velocity (×1.2, capped at 1500 px/s per axis), gravity
-  1500 px/s², a velocity-aligned stretch and pixel droplets peeling off its trail. It flies until it reaches
+- **Throw**: releasing while moving above 260 logical px/s (at least 12 px of travel, released within 0.22 s of
+  the last move) launches the slime along the release direction at the pointer velocity ×1.2, or at a minimum
+  launch speed of 420 px/s when the flick is softer, capped at 1500 px/s per axis. Gravity 1500 px/s²,
+  a velocity-aligned stretch and pixel droplets peel off its trail. It flies until it reaches
   the outer window edge (wall, ceiling or floor of the full client window; the sidebar/top/status bars are not
-  walls). A fast drag shaken with release still throws; hold still for ~0.2 s before release to place it
-  instead.
+  walls). A modest 40–80 px flick throws; a fast drag shaken with release still throws; hold still for ~0.2 s
+  before release to place it instead.
 - **Wall splat**: wall contact logs `wall:<side>`, explodes the slime at the contact point and paints a
   pixel-splatter decal over that surface — a wet stacked core plus 96 palette-tinted drops around the impact
   (98×172 px spread on vertical walls, 190×84 px on floor/ceiling, clamped to the full client window so
@@ -318,6 +359,7 @@ SuspicionLauncher.exe --play [options]         Write config, seed cache if empty
 SuspicionLauncher.exe --plan [options]         Print what --play would run, without launching
 SuspicionLauncher.exe --gpu [--json]           Print live hardware facts
 SuspicionLauncher.exe --preflight [--json]     Run launch health checks; exit 1 when a blocking check fails
+SuspicionLauncher.exe --native-runtime-selftest Check Native runtime parent/helper matching (upstream tuples)
 SuspicionLauncher.exe --sessions [--json]      Print playtime totals and up to the last 10 recorded runs
 SuspicionLauncher.exe --log-digest [--json]    Print counts + top findings for the newest engine log
 SuspicionLauncher.exe --mods-conflicts [--json] List game files claimed by two or more installed mods
@@ -334,10 +376,17 @@ Options:
   --no-seed-cache      Do not copy the existing reference shader cache on first run
   --no-mods            Start with SUSPECT_NO_MODS=1 and no mods folder
   --detach             With --play: return right after starting the engine
+  --engine-mode <mode> classic (SuspicionVI.exe, NVIDIA only) or native (Suspect Native, NVIDIA/AMD/Intel); run-only
+  --frame-gen <on|off> Frame generation 2x (experimental); default off, run-only
   --json               With --plan / --gpu / --preflight / --sessions / --log-digest / --mods-conflicts: machine-readable output
 ```
 
 Example: `.\SuspicionLauncher.exe --play --preset fidelity30`
+
+`--plan`, `--play` and `--preflight` follow the saved Play Options (`EngineMode`, `FrameGenEnabled`) unless
+`--engine-mode` / `--frame-gen` are passed explicitly (never persisted). `--write-config` with no `--engine-mode`
+always writes the Classic `suspect.toml` (`fg_backend="off"`, no Native writes); add `--engine-mode native` to run
+the Native Fidelity 30 writer (`--frame-gen on` adds 2x). `--plan` never writes Native files.
 
 Read-only queries (`--gpu`, `--list-presets`, `--version`, `--help`) never create the store or run migration.
 
@@ -353,6 +402,11 @@ Read-only queries (`--gpu`, `--list-presets`, `--version`, `--help`) never creat
 6. Strips inherited `SUSPECT_*`, `VICTORY_*`, `VISE_*` variables and sets our own store paths
    (`SUSPECT_CACHE_DIR`, `SUSPECT_DATA_DIR`, `SUSPECT_SCREENSHOTS`, `SUSPECT_BUG_REPORTS`, `SUSPECT_MODS_DIR`,
    `SUSPECT_FRAME_TIMES`), plus `MIMALLOC_ALLOW_LARGE_OS_PAGES=1` (unless low memory) and any `[overrides]`.
+
+With Play Options → Native the launch follows the Native contract above instead: the launcher validates the
+starter and profile, applies Fidelity 30 to the Native INIs (backup + atomic replace), then starts
+`<root>\suspect-native.exe run <game exe> --console series-x` and follows the generated runtime; it never runs the
+Classic steps or writes `suspect.toml` for that run.
 
 `SuspicionVI.exe` can also be started bare (no arguments): it resolves the game exe under
 `SUSPICION_GAME_DIR` (default `C:\Games\GTA6`) and uses `SUSPICION_CONFIG` / `SUSPICION_PROGRESS` /
@@ -579,6 +633,12 @@ warning-clean.
   browser blocks it).
 - Only tested on RTX 5060 8 GB / Core Ultra 5 225F / 16 GB / 1920×1080@240 Hz, Windows 11. AMD/Intel GPUs, HDR,
   ultrawide, and other resolutions are untested.
+- **Native (Suspect Native) launch is verified offline only.** The launcher's Native plan, INI writer, Fidelity 30
+  key set, frame-gen toggle, missing-starter/profile errors, parent/helper runtime matcher and close-stops-session
+  behaviour are covered against a fake `SUSPICION_NATIVE_ROOT` tree and a 26-case matcher self-test; a live Native
+  game start against the installed `%LOCALAPPDATA%\Suspect\native` and real saves was not exercised by the harness
+  (the launcher shares the upstream `native\home`; every changed INI is backed up first). Native's own F1 menu
+  controls its settings while playing; the launcher writes Fidelity 30 before each Native start.
 
 ## Files
 

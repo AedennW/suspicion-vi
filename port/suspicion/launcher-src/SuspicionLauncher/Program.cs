@@ -6,7 +6,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args.Length > 0)
-            return Cli.Run(args);
+            return Cli.Run(args).GetAwaiter().GetResult();
 
         ApplicationConfiguration.Initialize();
         Application.ThreadException += (_, e) => ShowFatal(e.Exception);

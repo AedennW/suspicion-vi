@@ -45,10 +45,12 @@ internal sealed partial class ShellView
     private const float SlimeSplatSeconds = 3.8f;
     private const float SlimeShakeLimit = 9f;
     private const float SlimeShakeMinSweep = 14f;
-    // Throw only on release: the pointer must still be moving fast within this window before mouse-up.
+    // Throw only on release: the pointer must still be moving within this window before mouse-up.
     // Holding the slime still (or a stalled release after a yank) drops it in place instead of launching it.
-    private const float SlimeThrowSpeed = 620f;
-    private const float SlimeThrowReleaseWindow = 0.14f;
+    private const float SlimeThrowSpeed = 260f;
+    private const float SlimeThrowReleaseWindow = 0.22f;
+    private const float SlimeThrowMinDrag = 12f;
+    private const float SlimeThrowMinLaunch = 420f;
     private const float SlimeThrowMaxSpeed = 1500f;
     private const float SlimeGravity = 1500f;
     private const float SlimeCell = 4f;
@@ -1875,11 +1877,16 @@ internal sealed partial class ShellView
         var relX = allowThrow && sinceMove <= SlimeThrowReleaseWindow ? _petRawVelX : 0f;
         var relY = allowThrow && sinceMove <= SlimeThrowReleaseWindow ? _petRawVelY : 0f;
         var speed = MathF.Sqrt(relX * relX + relY * relY);
-        if (allowThrow && _petDragMoved >= 16f && speed >= SlimeThrowSpeed)
+        if (allowThrow && _petDragMoved >= SlimeThrowMinDrag && speed >= SlimeThrowSpeed)
         {
+            // Raw release velocity sets the throw direction; a modest flick is lifted to the
+            // minimum launch speed along that direction so it still crosses to a wall under gravity.
+            var ux = relX / speed;
+            var uy = relY / speed;
+            var launch = Math.Clamp(speed * 1.2f, SlimeThrowMinLaunch, SlimeThrowMaxSpeed);
             _slimeThrown = true;
-            _slimeVelX = Math.Clamp(relX * 1.2f, -SlimeThrowMaxSpeed, SlimeThrowMaxSpeed);
-            _slimeVelY = Math.Clamp(relY * 1.2f, -SlimeThrowMaxSpeed, SlimeThrowMaxSpeed);
+            _slimeVelX = Math.Clamp(ux * launch, -SlimeThrowMaxSpeed, SlimeThrowMaxSpeed);
+            _slimeVelY = Math.Clamp(uy * launch, -SlimeThrowMaxSpeed, SlimeThrowMaxSpeed);
             _petWarp = 0.55f;
             _slimeTrailAccum = 0f;
             _slimeSettle = 0f;

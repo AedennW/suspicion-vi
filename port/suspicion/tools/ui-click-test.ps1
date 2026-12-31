@@ -34,6 +34,7 @@
                  normalised position; 6 shake reversals do not explode; 10
                  reversals (9 pips) -> explode + respawn; throw across the
                  window -> wall collision, splat, respawn back at pre-grab
+                 home; gentle 60 px flick -> throw + wall hit + respawn at
                  home; double-click -> explode + respawn; right-click ->
                  explode + respawn; slime off makes drag/right-click inert;
                  both off yields identical idle screenshots; minimum
@@ -104,9 +105,37 @@
                  DiscordPresence=true, toggles + status repaint); restore is
                  inert with no backups; 12 old backups + Save prunes to the
                  newest 10 (new file + 9 newest old).
+    play-options Home/Play gutter with a fake temp Suspect Native root (env
+                 SUSPICION_NATIVE_ROOT; fake starter text file never executed):
+                 legacy store defaults to Classic/frame-gen off; --plan classic
+                 stays on SuspicionVI.exe + suspect.toml with null native fields;
+                 classic --frame-gen on writes fg_backend=dlss_ngx + multiplier 2x
+                 (off restores, overrides never persist); invalid flag values exit
+                 1 with exact errors; native --plan targets the starter with
+                 run <game exe> --console series-x, native env/paths/notes,
+                 --no-mods, and writes nothing; missing starter/profile exit 1
+                 with exact errors; native writer sets [picture] + 38 [untested]
+                 Fidelity30 keys, preserves BOM/CRLF/comments/unrelated keys,
+                 backs up both INIs (second run byte-identical, no extra backup),
+                 frame gen on writes frame_generation=2x/frame_generator and off
+                 restores; UI at 1360x880 clicks Native (319.5,302), Classic
+                 (400.5,302) and frame-gen (360,362), asserts gutter/row repaint,
+                 inert clicks outside the hit rects, Benchmark disabled in Native
+                 (still works in Classic), persistence across restart, --plan from
+                 store reflects native/on, min window 1240x850 repeats every hit
+                 target, UI switches write no native INI/backups, and a missing
+                 native root keeps the switch selectable and Classic persisted;
+                 GUI PLAY with a missing Native starter paints the visible
+                 preflight error (Native engine not found + suspect-native.exe +
+                 Install Suspect Native once or choose Classic.) with no crash and
+                 home:play usable again; --native-runtime-selftest passes the
+                 upstream preparing/native-later parent-helper tuples; closing the
+                 launcher during an active fake Native session (compiled temp
+                 starter spawning a dummy runtime) stops both process trees.
 
   The -Store folder is wiped and re-seeded at the start of each scenario.
-  Never clicks PLAY.
+  Never launches the real game: PLAY is clicked only against an empty Native
+  root (preflight error) and a temp fake Native starter/runtime (close test).
 #>
 [CmdletBinding()]
 param(
@@ -156,6 +185,66 @@ public static class SClick
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GUITHREADINFO
+    {
+        public int cbSize;
+        public uint flags;
+        public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+        public RECT rcCaret;
+    }
+    [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO info);
+
+    public static IntPtr FocusOf(IntPtr h)
+    {
+        uint pid;
+        uint tid = GetWindowThreadProcessId(h, out pid);
+        var info = new GUITHREADINFO();
+        info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        return GetGUIThreadInfo(tid, ref info) ? info.hwndFocus : IntPtr.Zero;
+    }
+
+    public static IntPtr CaptureOf(IntPtr h)
+    {
+        uint pid;
+        uint tid = GetWindowThreadProcessId(h, out pid);
+        var info = new GUITHREADINFO();
+        info.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        return GetGUIThreadInfo(tid, ref info) ? info.hwndCapture : IntPtr.Zero;
+    }
+
+    // The harness drives the window with posted messages; child TextBox focus and
+    // slime mouse capture only stick while the launcher owns the foreground queue.
+    public static bool ForceForeground(IntPtr h)
+    {
+        if (h == IntPtr.Zero) return false;
+        var root = GetAncestor(h, 2); // GA_ROOT
+        if (root != IntPtr.Zero) h = root;
+        if (GetForegroundWindow() == h) return true;
+        uint fgPid;
+        uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out fgPid);
+        uint me = GetCurrentThreadId();
+        bool attached = false;
+        try
+        {
+            if (fgThread != 0 && fgThread != me)
+                attached = AttachThreadInput(me, fgThread, true);
+            BringWindowToTop(h);
+            SetForegroundWindow(h);
+            return GetForegroundWindow() == h;
+        }
+        finally
+        {
+            if (attached) AttachThreadInput(me, fgThread, false);
+        }
+    }
 
     public static IntPtr FindMain(uint pid)
     {
@@ -387,6 +476,28 @@ public static class SClick
         }
         if (settleMs > 0)
             Thread.Sleep(settleMs);                      // hold still before release: place, do not throw
+        IntPtr p2 = (IntPtr)((y2 << 16) | (x2 & 0xFFFF));
+        PostMessage(h, 0x0202, IntPtr.Zero, p2);         // WM_LBUTTONUP
+    }
+
+    public static void DragTimed(IntPtr h, int x1, int y1, int x2, int y2, int steps, int stepMs)
+    {
+        int n = Math.Max(1, steps);
+        IntPtr p1 = (IntPtr)((y1 << 16) | (x1 & 0xFFFF));
+        PostMessage(h, 0x0200, IntPtr.Zero, p1);
+        Thread.Sleep(60);
+        PostMessage(h, 0x0201, (IntPtr)1, p1);           // WM_LBUTTONDOWN
+        Thread.Sleep(60);
+        for (int i = 1; i <= n; i++)
+        {
+            int x = x1 + (x2 - x1) * i / n;
+            int y = y1 + (y2 - y1) * i / n;
+            IntPtr lp = (IntPtr)((y << 16) | (x & 0xFFFF));
+            PostMessage(h, 0x0200, (IntPtr)1, lp);       // WM_MOUSEMOVE while MK_LBUTTON
+            if (i < n)
+                Thread.Sleep(Math.Max(0, stepMs));
+        }
+        // Release immediately after the last move so the release-window check sees the flick speed.
         IntPtr p2 = (IntPtr)((y2 << 16) | (x2 & 0xFFFF));
         PostMessage(h, 0x0202, IntPtr.Zero, p2);         // WM_LBUTTONUP
     }
@@ -955,6 +1066,9 @@ function Start-Launcher([string]$ExePath, [string]$StoreRoot, [string]$StartPage
 
     $shell = [SClick]::FindShell($main)
     if ($shell -eq [IntPtr]::Zero) { $shell = $main }
+    # Background Start-Process cannot activate over another foreground app (e.g. a
+    # browser). Pull the launcher forward so TextBox focus and mouse capture stick.
+    [SClick]::ForceForeground($main) | Out-Null
 
     $cr = New-Object SClick+RECT
     [SClick]::GetClientRect($shell, [ref]$cr) | Out-Null
@@ -1515,8 +1629,8 @@ function Invoke-LauncherCli([string]$ExePath, [string[]]$Arguments, [hashtable]$
     return [pscustomobject]@{ ExitCode = $exit; StdOut = $stdout; StdErr = $stderr }
 }
 
-function Invoke-LauncherCliJson([string]$ExePath, [string[]]$Arguments) {
-    $r = Invoke-LauncherCli -ExePath $ExePath -Arguments (@($Arguments) + @('--json'))
+function Invoke-LauncherCliJson([string]$ExePath, [string[]]$Arguments, [hashtable]$ExtraEnv = @{}) {
+    $r = Invoke-LauncherCli -ExePath $ExePath -Arguments (@($Arguments) + @('--json')) -ExtraEnv $ExtraEnv
     $j = $null
     if ($r.StdOut -and $r.StdOut.Trim()) {
         try { $j = $r.StdOut | ConvertFrom-Json -DateKind String } catch { }
@@ -2063,8 +2177,9 @@ function Invoke-Extras {
         Assert-True $tintOk 'extras: slime tint swatch writes SlimeColor=2' ("SlimeColor=" + (Read-JsonRetry $jsonPath).SlimeColor)
 
         # 4) Drag slime from its default spot (0.955,0.93) to (1080,640); hold still before
-        # release so it is placed, not thrown.
-        [SClick]::Drag($proc.Shell, 1298, 812, 1080, 640, 10, 180)
+        # release so it is placed, not thrown. The hold must exceed the 0.22 s throw-release window.
+        [SClick]::ForceForeground($proc.Main) | Out-Null
+        [SClick]::Drag($proc.Shell, 1298, 812, 1080, 640, 10, 320)
         $sx = -1.0
         $sy = -1.0
         $dragOk = $false
@@ -2087,6 +2202,7 @@ function Invoke-Extras {
         $petY = [int][Math]::Round($sy * 880.0)
 
         # 5a) Gentle shake: 6 reversals (5 pips) must not pop it.
+        [SClick]::ForceForeground($proc.Main) | Out-Null
         [SClick]::Shake($proc.Shell, $petX, $petY, 40, 6, 4, 40)
         Start-Sleep -Milliseconds 700
         $jsonPartial = Read-JsonRetry $jsonPath
@@ -2097,6 +2213,7 @@ function Invoke-Extras {
         Start-Sleep -Milliseconds 1200
 
         # 5b) Full shake: 10 reversals -> 9 pips -> explosion 1.
+        [SClick]::ForceForeground($proc.Main) | Out-Null
         [SClick]::Shake($proc.Shell, $petX, $petY, 40, 10, 4, 30)
         $boom1 = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 1 -TimeoutMs 2500
         Assert-True $boom1 'extras: 9 shake reversals explode it (SlimeExplosions=1)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
@@ -2165,21 +2282,55 @@ function Invoke-Extras {
         $shotRegen = Save-Shot $proc.Main 'extras-03c-regenerated.png'
         Assert-True ($shotRegen.Hash -ne $shotSplat.Hash) 'extras: regenerated slime at home redraws over the splat'
 
-        # 6) Double-click pops the respawned slime -> explosion 3.
+        # 5d) Gentle flick: a short 60 px flick (3 steps of 20 px / 45 ms, ~440 px/s) from the
+        # placed home. Release velocity sits in the lowered gentle range (>= 260 px/s) and the
+        # launch is lifted to the 420 px/s minimum, so it still crosses to a wall under gravity.
+        $throwBeforeG = Get-FxEvents $outLog 'throw'
+        $wallBeforeG = Get-FxEvents $outLog 'wall'
+        $respawnBeforeG = Get-FxEvents $outLog 'respawn'
+        [SClick]::DragTimed($proc.Shell, $homeX, $homeY, ($homeX - 60), $homeY, 3, 45)
+        $gentleOk = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 3 -TimeoutMs 2500
+        if (-not $gentleOk) {
+            # A UI-thread stall can put more than the release window between the last move and
+            # mouse-up, turning the flick into a place. Retry once from the placed home; the
+            # assertions below still require a real gentle throw to hit a wall.
+            $jsonRetryG = Read-JsonRetry $jsonPath
+            if (($null -ne $jsonRetryG) -and ([int]$jsonRetryG.SlimeExplosions -eq 2) -and ((Get-FxEvents $outLog 'throw') -eq $throwBeforeG)) {
+                $homeX = [int][Math]::Round([double]$jsonRetryG.SlimeX * 1360.0)
+                $homeY = [int][Math]::Round([double]$jsonRetryG.SlimeY * 880.0)
+                $homeNX = [double]$jsonRetryG.SlimeX
+                $homeNY = [double]$jsonRetryG.SlimeY
+                [SClick]::DragTimed($proc.Shell, $homeX, $homeY, ($homeX + 60), $homeY, 3, 45)
+                $gentleOk = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 3 -TimeoutMs 3000
+            }
+        }
+        Assert-True $gentleOk 'extras: gentle 60 px flick throws the slime and it explodes on a wall (SlimeExplosions=3)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
+        Assert-True ((Get-FxEvents $outLog 'throw') -eq ($throwBeforeG + 1)) 'extras: gentle flick logs exactly one throw' ("throw events=$((Get-FxEvents $outLog 'throw')) before=$throwBeforeG")
+        Assert-True ((Get-FxEvents $outLog 'wall') -eq ($wallBeforeG + 1)) 'extras: gentle throw collides with a wall and logs the hit' ("wall events=$((Get-FxEvents $outLog 'wall')) before=$wallBeforeG")
+        $jsonGentle = Read-JsonRetry $jsonPath
+        $homeKeptGentle = ($null -ne $jsonGentle) -and ([Math]::Abs([double]$jsonGentle.SlimeX - $homeNX) -lt 0.002) -and ([Math]::Abs([double]$jsonGentle.SlimeY - $homeNY) -lt 0.002)
+        Assert-True $homeKeptGentle 'extras: gentle throw keeps the pre-grab home as the saved slime position' ("SlimeX=$($jsonGentle.SlimeX) SlimeY=$($jsonGentle.SlimeY) home=$homeNX,$homeNY")
+        $respawnGentle = Wait-FxEvents $outLog 'respawn' ($respawnBeforeG + 1) 5500
+        Assert-True $respawnGentle 'extras: slime respawns at home after the gentle throw (~3.8s)' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
+        Start-Sleep -Milliseconds 250
+        $shotGentleRegen = Save-Shot $proc.Main 'extras-03d-gentle-regen.png'
+        Assert-True ($shotGentleRegen.Hash -ne $shotSplat.Hash) 'extras: gentle-throw respawn repaints the home spot'
+
+        # 6) Double-click pops the respawned slime -> explosion 4.
         Start-Sleep -Milliseconds 250
         [SClick]::DoubleClick($proc.Shell, $homeX, $homeY)
-        $boom2 = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 3 -TimeoutMs 2500
-        Assert-True $boom2 'extras: double-click explodes the respawned slime (SlimeExplosions=3)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
-        $respawn2 = Wait-FxEvents $outLog 'respawn' 3 5500
-        Assert-True $respawn2 'extras: slime respawns a third time' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
+        $boom2 = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 4 -TimeoutMs 2500
+        Assert-True $boom2 'extras: double-click explodes the respawned slime (SlimeExplosions=4)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
+        $respawn2 = Wait-FxEvents $outLog 'respawn' ($respawnBeforeG + 2) 5500
+        Assert-True $respawn2 'extras: slime respawns after the double-click pop' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
 
-        # 7) Right-click kills the respawned slime -> explosion 4.
+        # 7) Right-click kills the respawned slime -> explosion 5.
         Start-Sleep -Milliseconds 250
         [SClick]::RightClick($proc.Shell, $homeX, $homeY)
-        $boom3 = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 4 -TimeoutMs 2500
-        Assert-True $boom3 'extras: right-click kills the respawned slime (SlimeExplosions=4)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
-        $respawn3 = Wait-FxEvents $outLog 'respawn' 4 5500
-        Assert-True $respawn3 'extras: slime respawns a fourth time' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
+        $boom3 = Wait-JsonField -Path $jsonPath -Field 'SlimeExplosions' -Expected 5 -TimeoutMs 2500
+        Assert-True $boom3 'extras: right-click kills the respawned slime (SlimeExplosions=5)' ("SlimeExplosions=" + (Read-JsonRetry $jsonPath).SlimeExplosions)
+        $respawn3 = Wait-FxEvents $outLog 'respawn' ($respawnBeforeG + 3) 5500
+        Assert-True $respawn3 'extras: slime respawns after the right-click pop' ("respawn events=" + (Get-FxEvents $outLog 'respawn'))
 
         # 8) Slime off: drag/right-click at its spot are inert, idle window is static.
         [SClick]::Click($proc.Shell, [int]$toggleX, [int]$slimeToggleY)
@@ -2190,7 +2341,7 @@ function Invoke-Extras {
         [SClick]::RightClick($proc.Shell, 940, 530)
         Start-Sleep -Milliseconds 300
         $jsonAfterAttempt = Read-JsonRetry $jsonPath
-        $inert = ($null -ne $jsonAfterAttempt) -and ([double]$jsonAfterAttempt.SlimeX -eq [double]$jsonBefore.SlimeX) -and ([double]$jsonAfterAttempt.SlimeY -eq [double]$jsonBefore.SlimeY) -and ([int]$jsonAfterAttempt.SlimeExplosions -eq 4)
+        $inert = ($null -ne $jsonAfterAttempt) -and ([double]$jsonAfterAttempt.SlimeX -eq [double]$jsonBefore.SlimeX) -and ([double]$jsonAfterAttempt.SlimeY -eq [double]$jsonBefore.SlimeY) -and ([int]$jsonAfterAttempt.SlimeExplosions -eq 5)
         Assert-True $inert 'extras: with slime off, drag and right-click at its spot change nothing' ("SlimeX=$($jsonAfterAttempt.SlimeX) SlimeY=$($jsonAfterAttempt.SlimeY) explosions=$($jsonAfterAttempt.SlimeExplosions)")
 
         [SClick]::Move($proc.Shell, 620, 40)
@@ -2216,8 +2367,8 @@ function Invoke-Extras {
         Pass 'extras: launcher restarts for persistence check'
         Start-Sleep -Milliseconds 900
         $jsonRestart = Read-JsonRetry $jsonPath
-        $persisted = ($null -ne $jsonRestart) -and ([bool]$jsonRestart.SeasonalFx -eq $false) -and ([bool]$jsonRestart.SlimePet -eq $false) -and ([int]$jsonRestart.SlimeColor -eq 2) -and ([int]$jsonRestart.SlimeExplosions -eq 4)
-        Assert-True $persisted 'extras: settings persist across restart (SeasonalFx=false, SlimePet=false, SlimeColor=2, SlimeExplosions=4)' ("SeasonalFx=$($jsonRestart.SeasonalFx) SlimePet=$($jsonRestart.SlimePet) SlimeColor=$($jsonRestart.SlimeColor) SlimeExplosions=$($jsonRestart.SlimeExplosions)")
+        $persisted = ($null -ne $jsonRestart) -and ([bool]$jsonRestart.SeasonalFx -eq $false) -and ([bool]$jsonRestart.SlimePet -eq $false) -and ([int]$jsonRestart.SlimeColor -eq 2) -and ([int]$jsonRestart.SlimeExplosions -eq 5)
+        Assert-True $persisted 'extras: settings persist across restart (SeasonalFx=false, SlimePet=false, SlimeColor=2, SlimeExplosions=5)' ("SeasonalFx=$($jsonRestart.SeasonalFx) SlimePet=$($jsonRestart.SlimePet) SlimeColor=$($jsonRestart.SlimeColor) SlimeExplosions=$($jsonRestart.SlimeExplosions)")
         [SClick]::Move($proc.Shell, 620, 40)
         Start-Sleep -Milliseconds 300
         $shotReA = Save-Shot $proc.Main 'extras-07-restart-off-a.png'
@@ -3008,15 +3159,19 @@ function Invoke-MusicAccount {
         Assert-True (($amberNoClient -gt 4) -and ($greenNoClient -eq 0)) 'music-account: account pill shows NO CLIENT ID in amber (no green)' "amber=$amberNoClient green=$greenNoClient"
 
         # ---- P2: invalid Client ID rejected, text kept, Escape restores ----
+        [SClick]::ForceForeground($proc.Main) | Out-Null
         Click-At $proc.Shell ([int][Math]::Round($layS2.ClientFieldCx)) ([int][Math]::Round($layS2.ClientFieldCy))
         Start-Sleep -Milliseconds 250
         $idEdit = Find-VisibleEditAt $proc.Shell $layS2.ClientFieldCx $layS2.ClientFieldCy
         Assert-True ($idEdit -ne [IntPtr]::Zero) 'music-account: Client ID field focuses the real child TextBox' ("edits=" + [SClick]::EditInfo($proc.Shell))
         if ($idEdit -ne [IntPtr]::Zero) {
+            Write-Host "  DBG after-click focus=$([SClick]::FocusOf($proc.Main)) edit=$idEdit fg=$([SClick]::GetForegroundWindow()) main=$($proc.Main)"
             [SClick]::SetEditText($idEdit, 'bad id!')
             Start-Sleep -Milliseconds 90
+            Write-Host "  DBG before-enter focus=$([SClick]::FocusOf($proc.Main)) edit=$idEdit fg=$([SClick]::GetForegroundWindow())"
             [SClick]::KeyDownUp($idEdit, 0x0D)
             Start-Sleep -Milliseconds 480
+            Write-Host "  DBG after-enter focus=$([SClick]::FocusOf($proc.Main)) edit=$idEdit fg=$([SClick]::GetForegroundWindow())"
             $jBad = Read-JsonRetry $jsonPath
             Assert-True ([string]$jBad.SpotifyClientId -eq '') "music-account: invalid Client ID 'bad id!' is rejected without saving" ("SpotifyClientId='$($jBad.SpotifyClientId)'")
             $keptText = [SClick]::EditText($idEdit)
@@ -3026,10 +3181,13 @@ function Invoke-MusicAccount {
             Assert-True ($statusAmberBad -gt 4) 'music-account: rejected Client ID shows an amber error status line' "amber=$statusAmberBad statusY=$($layS2.StatusY)"
             Assert-True (Test-Alive $proc) 'music-account: launcher alive after invalid Client ID'
 
+            Write-Host "  DBG before-escape-edit focus=$([SClick]::FocusOf($proc.Main)) edit=$idEdit fg=$([SClick]::GetForegroundWindow())"
             [SClick]::SetEditText($idEdit, 'junk')
             Start-Sleep -Milliseconds 90
+            Write-Host "  DBG before-escape focus=$([SClick]::FocusOf($proc.Main)) edit=$idEdit"
             [SClick]::KeyDownUp($idEdit, 0x1B)
             Start-Sleep -Milliseconds 320
+            Write-Host "  DBG after-escape focus=$([SClick]::FocusOf($proc.Main)) edit=$idEdit"
             $stillEdits = @([SClick]::ChildEdits($proc.Shell, $true)).Count
             Assert-True ($stillEdits -eq 2) 'music-account: Escape in the Client ID field keeps the box open with both edits' ("visibleEdits=$stillEdits")
             $restoredId = [SClick]::EditText($idEdit)
@@ -3038,6 +3196,7 @@ function Invoke-MusicAccount {
 
         # ---- P3: Save via Enter; Save button click keeps freshly typed text ----
         $layS2 = Get-MusicLayout -Online -Spotify -HasStatus
+        [SClick]::ForceForeground($proc.Main) | Out-Null
         Click-At $proc.Shell 134 ([int][Math]::Round($layS2.ClientFieldCy))
         Start-Sleep -Milliseconds 220
         $idEdit = Find-VisibleEditAt $proc.Shell 134 $layS2.ClientFieldCy
@@ -3052,6 +3211,7 @@ function Invoke-MusicAccount {
             $editsAfterSave = @([SClick]::ChildEdits($proc.Shell, $true)).Count
             Assert-True ($editsAfterSave -eq 2) 'music-account: after saving Client ID the box keeps both TextBoxes' "visibleEdits=$editsAfterSave"
 
+            [SClick]::ForceForeground($proc.Main) | Out-Null
             Click-At $proc.Shell 134 ([int][Math]::Round($layAfterSave.ClientFieldCy))
             Start-Sleep -Milliseconds 200
             $idEdit2 = Find-VisibleEditAt $proc.Shell 134 $layAfterSave.ClientFieldCy
@@ -3065,6 +3225,7 @@ function Invoke-MusicAccount {
                 Assert-True $secondOk 'music-account: clicking Save persists freshly typed Client ID (no reseed-on-paint loss)' ("SpotifyClientId='$((Read-JsonRetry $jsonPath).SpotifyClientId)' expected='$secondClientId'")
             }
             # Back to the good Client ID via Enter.
+            [SClick]::ForceForeground($proc.Main) | Out-Null
             Click-At $proc.Shell 134 ([int][Math]::Round($layAfterSave.ClientFieldCy))
             Start-Sleep -Milliseconds 200
             $idEdit3 = Find-VisibleEditAt $proc.Shell 134 $layAfterSave.ClientFieldCy
@@ -4058,6 +4219,796 @@ function Invoke-SettingsBackup {
 }
 
 # ---------------------------------------------------------------------------
+# Play Options helpers (Native / Classic switch, fake native root)
+# ---------------------------------------------------------------------------
+$script:NativeRootEnv = 'SUSPICION_NATIVE_ROOT'
+
+# Builds a temp Suspect Native tree. Kind: full (starter + profile INIs), starter
+# (starter only), empty (nothing). The starter file is a text placeholder and is
+# never executed by the harness.
+function Write-NativeRootSeed([string]$Root, [string]$Kind = 'full') {
+    if (Test-Path -LiteralPath $Root) { Remove-Item -LiteralPath $Root -Recurse -Force }
+    $null = New-Item -ItemType Directory -Force -Path $Root
+    if ($Kind -eq 'empty') { return }
+    [System.IO.File]::WriteAllBytes((Join-Path $Root 'suspect-native.exe'), [System.Text.Encoding]::ASCII.GetBytes("FAKE NATIVE STARTER - the harness never runs this`r`n"))
+    if ($Kind -eq 'starter') { return }
+    $data = Join-Path $Root 'home\data\7952987A'
+    $null = New-Item -ItemType Directory -Force -Path $data
+    $seedLines = @('; native settings kept', '[picture]', 'resolution = 1920x1080', 'frame_rate = 60', 'frame_generation = 6x', 'upscaler = dlss', 'upscaler_mode = native', 'ray_reconstruction = off', 'custom_key = keepme', '', '[other]', 'keep = 1')
+    $seedText = ($seedLines -join "`r`n") + "`r`n"
+    $seedBytes = [byte[]]([byte[]](0xEF, 0xBB, 0xBF) + [System.Text.Encoding]::UTF8.GetBytes($seedText))
+    [System.IO.File]::WriteAllBytes((Join-Path $data 'settings.ini'), $seedBytes)
+    $menuText = "console = series-s`r`ncontrols = mnk`r`npc_controls = suspect`r`nresolution_fitted = 1`r`n"
+    [System.IO.File]::WriteAllText((Join-Path $data 'menu_style.ini'), $menuText, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Get-IniValue([string]$Text, [string]$Key) {
+    if ($null -eq $Text) { return $null }
+    $m = [regex]::Matches($Text, '(?m)^\s*' + [regex]::Escape($Key) + '\s*=\s*(.*?)\s*$')
+    if ($m.Count -eq 0) { return $null }
+    return $m[$m.Count - 1].Groups[1].Value
+}
+
+# Returns the lines under [Section] up to the next section header (or $null when absent).
+function Get-IniSectionText([string]$Text, [string]$Section) {
+    if ($null -eq $Text) { return $null }
+    $m = [regex]::Match($Text, '(?ms)^[ \t]*\[' + [regex]::Escape($Section) + '\][ \t]*\r?\n(.*?)(?=^[ \t]*\[|\z)')
+    if (-not $m.Success) { return $null }
+    return $m.Groups[1].Value
+}
+
+function Get-EnvProp($EnvObj, [string]$Name) {
+    if ($null -eq $EnvObj) { return $null }
+    foreach ($p in $EnvObj.PSObject.Properties) {
+        if ($p.Name -ieq $Name) { return $p.Value }
+    }
+    return $null
+}
+
+# 8.3 short path for existing files/folders (keeps the missing-root preflight
+# message under the launcher's 180-char StatusText cap so the whole sentence paints).
+function Get-ShortPath([string]$Path) {
+    try {
+        $fso = New-Object -ComObject Scripting.FileSystemObject
+        if (Test-Path -LiteralPath $Path -PathType Container) { return $fso.GetFolder($Path).ShortPath }
+        if (Test-Path -LiteralPath $Path -PathType Leaf) { return $fso.GetFile($Path).ShortPath }
+    } catch { }
+    return $Path
+}
+
+# Windows.Media.Ocr helper runs under Windows PowerShell 5.1 (WinRT projection).
+# Runs under Windows PowerShell 5.1 (GDI+ + WinRT): crops the painted status bar
+# (x 268..1400, bottom 30..6), binarises at luminance 100 and scales 3x nearest
+# (winrt OCR drops the backslash path in grayscale/bicubic, keeps it thresholded).
+$script:HarnessOcrScript = @'
+param([string]$ShotPath, [string]$Language = 'en-US', [int]$Threshold = 100)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($WinRtTask, $ResultType) {
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    $netTask.Result
+}
+$src = New-Object System.Drawing.Bitmap $ShotPath
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("suspicion-status-ocr-" + $PID + ".png")
+try {
+    $w = $src.Width; $h = $src.Height
+    $x0 = [Math]::Min(268, [Math]::Max(0, $w - 1))
+    $x1 = [Math]::Min(1400, $w)
+    $y0 = [Math]::Max(0, $h - 30)
+    $y1 = [Math]::Max($y0 + 1, $h - 6)
+    if ($y1 -gt $h) { $y1 = $h }
+    $cw = $x1 - $x0; $ch = $y1 - $y0
+    $scale = 3.0
+    $ow = [int]($cw * $scale); $oh = [int]($ch * $scale)
+    $out = New-Object System.Drawing.Bitmap $ow, $oh
+    try {
+        for ($y = 0; $y -lt $oh; $y++) {
+            $sy = $y0 + [int]($y / $scale)
+            if ($sy -ge $h) { $sy = $h - 1 }
+            for ($x = 0; $x -lt $ow; $x++) {
+                $sx = $x0 + [int]($x / $scale)
+                if ($sx -ge $w) { $sx = $w - 1 }
+                $c = $src.GetPixel($sx, $sy)
+                $lum = 0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B
+                if ($lum -ge $Threshold) { $out.SetPixel($x, $y, [System.Drawing.Color]::White) } else { $out.SetPixel($x, $y, [System.Drawing.Color]::Black) }
+            }
+        }
+        $out.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally { $out.Dispose() }
+} finally { $src.Dispose() }
+try {
+    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($tmp)) ([Windows.Storage.StorageFile])
+    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $lang = [Windows.Globalization.Language]::new($Language)
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+    if ($null -eq $engine) { Write-Error "No OCR engine for $Language." }
+    $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+    $result.Lines | ForEach-Object { $_.Text }
+} finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+'@
+
+function Get-StatusBarTextOcr([string]$ShotPath) {
+    $helper = Join-Path ([System.IO.Path]::GetTempPath()) 'suspicion-harness-ocr.ps1'
+    [System.IO.File]::WriteAllText($helper, $script:HarnessOcrScript, (New-Object System.Text.UTF8Encoding($false)))
+    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $helper -ShotPath $ShotPath 2>&1
+    return (@($out | ForEach-Object { [string]$_ }) -join ' ')
+}
+
+function Get-NormalizedOcrText([string]$Text) {
+    if ($null -eq $Text) { return '' }
+    return ($Text.ToLowerInvariant() -replace '[^a-z0-9]', '')
+}
+
+# Min edit distance between Pattern and any substring of Text (free start; Sellers DP).
+function Get-OcrApproxSubstringDistance([string]$Text, [string]$Pattern) {
+    if ([string]::IsNullOrEmpty($Pattern)) { return 0 }
+    if ([string]::IsNullOrEmpty($Text)) { return $Pattern.Length }
+    $m = $Pattern.Length; $n = $Text.Length
+    $prev = New-Object 'int[]' ($n + 1)
+    $curr = New-Object 'int[]' ($n + 1)
+    for ($i = 1; $i -le $m; $i++) {
+        $curr[0] = $i
+        $pc = $Pattern[$i - 1]
+        for ($j = 1; $j -le $n; $j++) {
+            $cost = if ($Text[$j - 1] -eq $pc) { 0 } else { 1 }
+            $del = $prev[$j] + 1
+            $ins = $curr[$j - 1] + 1
+            $sub = $prev[$j - 1] + $cost
+            $v = $del
+            if ($ins -lt $v) { $v = $ins }
+            if ($sub -lt $v) { $v = $sub }
+            $curr[$j] = $v
+        }
+        $tmp = $prev; $prev = $curr; $curr = $tmp
+    }
+    $best = $prev[0]
+    for ($j = 1; $j -le $n; $j++) { if ($prev[$j] -lt $best) { $best = $prev[$j] } }
+    return $best
+}
+
+# OCR reads the custom-drawn 11.2px status font with deterministic glyph noise
+# (e.g. found->Pound, native->notive); accept within 25% edit distance.
+function Test-OcrApproxFragment([string]$OcrText, [string]$Expected, [double]$MaxRatio = 0.25) {
+    $t = Get-NormalizedOcrText $OcrText
+    $p = Get-NormalizedOcrText $Expected
+    if ($p.Length -eq 0) { return $true }
+    if ($t.Contains($p)) { return $true }
+    $tol = [Math]::Max(2, [int][Math]::Floor($p.Length * $MaxRatio))
+    return ((Get-OcrApproxSubstringDistance $t $p) -le $tol)
+}
+
+# Compiles a real temp fake Native tree: starter exe spawns <root>\native\suspect-native.exe
+# (dummy runtime), writes fake-pids.txt, then both sleep until stopped. Never touches the game.
+function New-FakeNativeSessionRoot([string]$Root) {
+    Write-NativeRootSeed $Root 'full'
+    $csc64 = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $csc32 = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+    $csc = if (Test-Path -LiteralPath $csc64) { $csc64 } elseif (Test-Path -LiteralPath $csc32) { $csc32 } else { $null }
+    if ($null -eq $csc) { throw 'csc.exe not found for fake Native session binaries' }
+    $nativeDir = Join-Path $Root 'native'
+    $null = New-Item -ItemType Directory -Force -Path $nativeDir
+    $starterSrc = Join-Path $Root 'fake-starter.cs'
+    $runtimeSrc = Join-Path $nativeDir 'fake-runtime.cs'
+    $starterCode = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+static class FakeStarter
+{
+    static int Main()
+    {
+        string root = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+        string runtime = Path.Combine(root, "native", "suspect-native.exe");
+        var psi = new ProcessStartInfo
+        {
+            FileName = runtime,
+            WorkingDirectory = Path.GetDirectoryName(runtime),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        var child = Process.Start(psi);
+        File.WriteAllText(Path.Combine(root, "fake-pids.txt"),
+            "starter=" + Process.GetCurrentProcess().Id + "\r\nruntime=" + child.Id + "\r\n");
+        Thread.Sleep(120000);
+        return 0;
+    }
+}
+'@
+    $runtimeCode = @'
+using System.Threading;
+static class FakeRuntime
+{
+    static int Main()
+    {
+        Thread.Sleep(120000);
+        return 0;
+    }
+}
+'@
+    Write-Utf8Text $starterSrc $starterCode
+    Write-Utf8Text $runtimeSrc $runtimeCode
+    $out1 = & $csc /nologo /target:winexe "/out:$Root\suspect-native.exe" $starterSrc 2>&1
+    $code1 = $LASTEXITCODE
+    if ($code1 -ne 0) { throw ("fake starter compile failed ({0}): {1}" -f $code1, (@($out1) -join ' ')) }
+    $out2 = & $csc /nologo /target:winexe "/out:$nativeDir\suspect-native.exe" $runtimeSrc 2>&1
+    $code2 = $LASTEXITCODE
+    if ($code2 -ne 0) { throw ("fake runtime compile failed ({0}): {1}" -f $code2, (@($out2) -join ' ')) }
+    Remove-Item -LiteralPath $starterSrc, $runtimeSrc -Force -ErrorAction SilentlyContinue
+}
+
+function Read-FakeNativePids([string]$Path) {
+    $text = Read-TextRetry $Path
+    if ($null -eq $text) { return $null }
+    $map = @{}
+    foreach ($line in ($text -split "`r?`n")) {
+        if ($line -match '^(\w+)=(\d+)$') { $map[$Matches[1]] = [int]$Matches[2] }
+    }
+    if ($map.ContainsKey('starter') -and $map.ContainsKey('runtime')) {
+        return [pscustomobject]@{ Starter = $map['starter']; Runtime = $map['runtime'] }
+    }
+    return $null
+}
+
+function Test-ProcessAliveById([int]$ProcessId) {
+    try {
+        $p = Get-Process -Id $ProcessId -ErrorAction Stop
+        return (-not $p.HasExited)
+    } catch { return $false }
+}
+
+function Stop-FakeNativeProcesses([string]$PidsFile, [string]$Root) {
+    if (-not (Test-Path -LiteralPath $PidsFile)) { return }
+    $pids = Read-FakeNativePids $PidsFile
+    if ($null -eq $pids) { return }
+    foreach ($id in @($pids.Starter, $pids.Runtime)) {
+        try {
+            $p = Get-Process -Id $id -ErrorAction Stop
+            if (-not $p.HasExited) {
+                $path = $null
+                try { $path = [string]$p.Path } catch { }
+                if ($path -and $path.StartsWith($Root, [StringComparison]::OrdinalIgnoreCase)) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+            }
+        } catch { }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# scenario: play-options
+# ---------------------------------------------------------------------------
+function Invoke-PlayOptions {
+    Write-Host '--- scenario: play-options ---'
+    $jsonPath = Join-Path $Store 'config\launcher.json'
+    $configPath = Join-Path $Store 'config\suspect.toml'
+    $progressPath = Join-Path $Store 'state\progress.json'
+    $backupsDir = Join-Path $Store 'backups'
+    $base = Split-Path $Store -Parent
+    $nativeRoot = Join-Path $base 'play-native-root'
+    $emptyNative = Join-Path $base 'play-native-empty'
+    $starterOnly = Join-Path $base 'play-native-starter'
+    # Short isolated root (%TEMP%\snm) so the GUI preflight error text stays within the 180-char status cap.
+    $emptyGui = Join-Path (Get-ShortPath ([System.IO.Path]::GetTempPath().TrimEnd('\'))) 'snm'
+    $closeRoot = Join-Path $base 'play-native-close-session'
+    $closePidsFile = Join-Path $closeRoot 'fake-pids.txt'
+    $nativeEnv = @{ $script:NativeRootEnv = $nativeRoot }
+    $emptyEnv = @{ $script:NativeRootEnv = $emptyNative }
+    $emptyGuiEnv = @{ $script:NativeRootEnv = $emptyGui }
+    $starterEnv = @{ $script:NativeRootEnv = $starterOnly }
+    $homePath = Join-Path $nativeRoot 'home'
+    $profilePath = Join-Path $nativeRoot 'home\data\7952987A'
+    $settingsPath = Join-Path $profilePath 'settings.ini'
+    $menuPath = Join-Path $profilePath 'menu_style.ini'
+    $starterPath = Join-Path $nativeRoot 'suspect-native.exe'
+    $gameExe = 'C:\Games\GTA6\game\game_scarlett_master.exe'
+    $gameDir = 'C:\Games\GTA6'
+    $gameExeDir = 'C:\Games\GTA6\game'
+    $nativeCache = Join-Path $Store 'native-cache'
+    $modsDir = Join-Path $Store 'mods'
+
+    Reset-Store -Root $Store -LastPage 'home' -Static
+    Write-NativeRootSeed $nativeRoot 'full'
+    Write-NativeRootSeed $emptyNative 'empty'
+    Write-NativeRootSeed $starterOnly 'starter'
+    Write-NativeRootSeed $emptyGui 'empty'
+    $seedSettingsHash = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+    $seedMenuHash = (Get-FileHash -LiteralPath $menuPath -Algorithm SHA256).Hash
+    $seedSettingsBytes = [System.IO.File]::ReadAllBytes($settingsPath)
+    $seedMenuBytes = [System.IO.File]::ReadAllBytes($menuPath)
+
+    $proc = $null
+    try {
+        # ---- 0. Native runtime matcher selftest: upstream parent/helper tuples fail closed ----
+        $rSelf = Invoke-LauncherCli -ExePath $Exe -Arguments @('--native-runtime-selftest') -ExtraEnv $nativeEnv
+        $selfText = ([string]$rSelf.StdOut + "`n" + [string]$rSelf.StdErr)
+        $selfPrep = [regex]::IsMatch($selfText, '(?m)^PASS suspect-native\.exe: preparing \(starter->helper->program\) excluded\b')
+        $selfLater = [regex]::IsMatch($selfText, '(?m)^PASS suspect-native\.exe: native-later \(helper->program\) excluded\b')
+        $selfSummary = [regex]::Match($selfText, 'Native runtime matcher selftest: (\d+) passed, 0 failed')
+        $selfCount = if ($selfSummary.Success) { [int]$selfSummary.Groups[1].Value } else { 0 }
+        $selfOk = ($rSelf.ExitCode -eq 0) -and $selfPrep -and $selfLater -and $selfSummary.Success -and ($selfCount -ge 26) -and ($selfText -notmatch '(?m)^FAIL ')
+        Assert-True $selfOk 'play-options: --native-runtime-selftest passes upstream preparing/native-later parent-helper tuples (0 failed)' ("exit=$($rSelf.ExitCode) prep=$selfPrep later=$selfLater summary=$($selfSummary.Value) out=$($selfText.Trim())")
+
+        # ---- 1. Classic --plan (default): same engine, args and config as before ----
+        $rClassic = Invoke-LauncherCliJson -ExePath $Exe -Arguments @('--plan', '--store', $Store) -ExtraEnv $nativeEnv
+        $jC = $rClassic.Json
+        Assert-True (($rClassic.ExitCode -eq 0) -and ($null -ne $jC)) 'play-options: classic --plan --json exits 0 with JSON' ("exit=$($rClassic.ExitCode) stderr=$($rClassic.StdErr.Trim())")
+        $classicModeOk = ($null -ne $jC) -and ($jC.EngineMode -eq 'classic') -and (-not [bool]$jC.FrameGenEnabled)
+        Assert-True $classicModeOk 'play-options: classic plan reports EngineMode=classic, FrameGenEnabled=false' ("EngineMode=$($jC.EngineMode) FrameGenEnabled=$($jC.FrameGenEnabled)")
+        $classicFieldsOk = ($null -ne $jC) -and ([string]$jC.EngineExe -match 'SuspicionVI\.exe$') -and ([string]$jC.ConfigPath -ieq $configPath) -and ([string]$jC.ProgressFile -ieq $progressPath) -and ([string]$jC.GameExe -ieq $gameExe) -and ($null -eq $jC.NativeHome) -and ($null -eq $jC.NativeProfileDir) -and ($null -eq $jC.SettingsIni) -and ($null -eq $jC.MenuStyleIni)
+        Assert-True $classicFieldsOk 'play-options: classic plan keeps SuspicionVI.exe, suspect.toml and null native fields' ("engine=$($jC.EngineExe) config=$($jC.ConfigPath) nativeHome=$($jC.NativeHome) settingsIni=$($jC.SettingsIni)")
+        $expClassicArgs = @('run', $gameExe, '--execute', '--console', 'series-x', '--config', $configPath, '--progress-file', $progressPath, '--') -join '|'
+        $gotClassicArgs = (@($jC.Arguments) -join '|')
+        Assert-True ($gotClassicArgs -ieq $expClassicArgs) 'play-options: classic plan arguments unchanged' ("args=$gotClassicArgs")
+        $classicEnvOk = ([string](Get-EnvProp $jC.Env 'SUSPECT_HOST_NAME') -eq 'suspect-classic.exe') -and ($null -eq (Get-EnvProp $jC.Env 'SUSPECT_NATIVE_HOME'))
+        Assert-True $classicEnvOk 'play-options: classic plan env keeps SUSPECT_HOST_NAME and has no native vars' ("host=$(Get-EnvProp $jC.Env 'SUSPECT_HOST_NAME') nativeHome=$(Get-EnvProp $jC.Env 'SUSPECT_NATIVE_HOME')")
+        $tomlClassic = Read-TextRetry $configPath
+        $classicTomlOk = ($null -ne $tomlClassic) -and ($tomlClassic -match '(?m)^\s*fg_backend\s*=\s*"off"\s*$') -and ($tomlClassic -notmatch 'dlss_ngx')
+        Assert-True $classicTomlOk 'play-options: classic plan writes suspect.toml with frame gen off' 'fg_backend = "off" not found'
+        $classicUntouched = ((Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $seedSettingsHash) -and ((Get-FileHash -LiteralPath $menuPath -Algorithm SHA256).Hash -eq $seedMenuHash) -and (@(Get-ChildItem -LiteralPath $backupsDir -Filter 'native-*.ini' -File -ErrorAction SilentlyContinue).Count -eq 0)
+        Assert-True $classicUntouched 'play-options: classic plan never touches native INIs or backups' 'native tree changed'
+
+        # ---- 2. Classic --frame-gen on|off: suspect.toml transform, launcher.json untouched ----
+        $jsonBeforeCli = Read-TextRetry $jsonPath
+        $rClassicFg = Invoke-LauncherCliJson -ExePath $Exe -Arguments @('--plan', '--store', $Store, '--engine-mode', 'classic', '--frame-gen', 'on') -ExtraEnv $nativeEnv
+        $jCF = $rClassicFg.Json
+        $tomlFg = Read-TextRetry $configPath
+        $classicFgOk = ($rClassicFg.ExitCode -eq 0) -and ($null -ne $jCF) -and ($jCF.EngineMode -eq 'classic') -and ([bool]$jCF.FrameGenEnabled -eq $true) -and ($null -ne $tomlFg) -and ($tomlFg -match '(?m)^\s*fg_backend\s*=\s*"dlss_ngx"\s*$') -and ($tomlFg -match '(?m)^\s*fg_multiplier\s*=\s*"2x"\s*$') -and ($tomlFg -match '(?m)^\s*frame_rate\s*=\s*30\s*$')
+        Assert-True $classicFgOk 'play-options: classic --frame-gen on writes fg_backend dlss_ngx + fg_multiplier 2x, cap 30, plan FrameGenEnabled=true' ("exit=$($rClassicFg.ExitCode) FrameGenEnabled=$($jCF.FrameGenEnabled)")
+        $rClassicOff = Invoke-LauncherCliJson -ExePath $Exe -Arguments @('--plan', '--store', $Store, '--engine-mode', 'classic', '--frame-gen', 'off') -ExtraEnv $nativeEnv
+        $jCO = $rClassicOff.Json
+        $tomlOff = Read-TextRetry $configPath
+        $classicOffOk = ($rClassicOff.ExitCode -eq 0) -and ($null -ne $jCO) -and (-not [bool]$jCO.FrameGenEnabled) -and ($null -ne $tomlOff) -and ($tomlOff -match '(?m)^\s*fg_backend\s*=\s*"off"\s*$') -and ($tomlOff -notmatch 'dlss_ngx')
+        Assert-True $classicOffOk 'play-options: classic --frame-gen off restores fg_backend off in suspect.toml' ("exit=$($rClassicOff.ExitCode) fg=$($jCO.FrameGenEnabled)")
+        Assert-True ((Read-TextRetry $jsonPath) -eq $jsonBeforeCli) 'play-options: CLI --engine-mode/--frame-gen overrides never persist to launcher.json'
+
+        # ---- 3. Invalid flag values fail closed ----
+        $rBadMode = Invoke-LauncherCli -ExePath $Exe -Arguments @('--plan', '--store', $Store, '--engine-mode', 'turbo') -ExtraEnv $nativeEnv
+        $badModeText = [string]$rBadMode.StdOut + [string]$rBadMode.StdErr
+        Assert-True (($rBadMode.ExitCode -eq 1) -and ($badModeText -match 'error: --engine-mode must be classic or native')) 'play-options: --engine-mode turbo exits 1 with the exact error' ("exit=$($rBadMode.ExitCode) out=$($badModeText.Trim())")
+        $rBadFg = Invoke-LauncherCli -ExePath $Exe -Arguments @('--plan', '--store', $Store, '--frame-gen', 'maybe') -ExtraEnv $nativeEnv
+        $badFgText = [string]$rBadFg.StdOut + [string]$rBadFg.StdErr
+        Assert-True (($rBadFg.ExitCode -eq 1) -and ($badFgText -match 'error: --frame-gen must be on or off')) 'play-options: --frame-gen maybe exits 1 with the exact error' ("exit=$($rBadFg.ExitCode) out=$($badFgText.Trim())")
+
+        # ---- 4. Native --plan: starter, args, env, paths, notes; never writes native files ----
+        $rNative = Invoke-LauncherCliJson -ExePath $Exe -Arguments @('--plan', '--store', $Store, '--engine-mode', 'native') -ExtraEnv $nativeEnv
+        $jN = $rNative.Json
+        Assert-True (($rNative.ExitCode -eq 0) -and ($null -ne $jN)) 'play-options: native --plan --json exits 0 with JSON' ("exit=$($rNative.ExitCode) out=$($rNative.StdErr.Trim())$($rNative.StdOut.Trim())")
+        $nFieldsOk = ($null -ne $jN) -and ($jN.EngineMode -eq 'native') -and (-not [bool]$jN.FrameGenEnabled) -and ([string]$jN.EngineExe -ieq $starterPath) -and ([string]$jN.EngineDir -ieq $nativeRoot) -and ([string]$jN.WorkingDirectory -ieq $nativeRoot) -and ([string]$jN.GameExe -ieq $gameExe) -and ([string]$jN.GameDir -ieq $gameExeDir) -and ([string]$jN.ConfigPath -ieq $settingsPath) -and ([string]$jN.Console -eq 'series-x')
+        Assert-True $nFieldsOk 'play-options: native plan targets the starter, native root, settings.ini and series-x' ("engine=$($jN.EngineExe) wd=$($jN.WorkingDirectory) config=$($jN.ConfigPath) console=$($jN.Console)")
+        $nNativeOk = ($null -ne $jN) -and ([string]$jN.NativeHome -ieq $homePath) -and ([string]$jN.NativeProfileDir -ieq $profilePath) -and ([string]$jN.SettingsIni -ieq $settingsPath) -and ([string]$jN.MenuStyleIni -ieq $menuPath) -and ([string]$jN.ProgressFile -eq '') -and ([string]$jN.LogPath -eq '') -and ([string]$jN.StdoutPath -eq '') -and ([string]$jN.FramesPath -eq '')
+        Assert-True $nNativeOk 'play-options: native plan exposes NativeHome/NativeProfileDir/SettingsIni/MenuStyleIni and empty Classic log paths' ("home=$($jN.NativeHome) profile=$($jN.NativeProfileDir) settings=$($jN.SettingsIni) menu=$($jN.MenuStyleIni)")
+        $nArgs = @('run', $gameExe, '--console', 'series-x') -join '|'
+        $gotNArgs = if ($null -ne $jN) { @($jN.Arguments) -join '|' } else { '' }
+        Assert-True ($gotNArgs -ieq $nArgs) 'play-options: native plan arguments are run <game exe> --console series-x' ("args=$gotNArgs")
+        $envOk = ($null -ne $jN) -and ([string](Get-EnvProp $jN.Env 'SUSPECT_NATIVE_HOME') -ieq $homePath) -and ([string](Get-EnvProp $jN.Env 'SUSPECT_NATIVE_GAME_DIR') -ieq $gameExeDir) -and ([string](Get-EnvProp $jN.Env 'SUSPECT_NATIVE_CACHE_DIR') -ieq $nativeCache) -and ([string](Get-EnvProp $jN.Env 'SUSPECT_NATIVE_UPDATE_CHECK') -eq '0') -and ([string](Get-EnvProp $jN.Env 'SUSPECT_NATIVE_PRELOAD_WINDOW') -eq '0') -and ([string](Get-EnvProp $jN.Env 'SUSPECT_NATIVE_MODS_DIR') -ieq $modsDir)
+        Assert-True $envOk 'play-options: native plan env sets NATIVE_HOME/GAME_DIR/CACHE_DIR/UPDATE_CHECK/PRELOAD_WINDOW/MODS_DIR' ("home=$(Get-EnvProp $jN.Env 'SUSPECT_NATIVE_HOME') cache=$(Get-EnvProp $jN.Env 'SUSPECT_NATIVE_CACHE_DIR') mods=$(Get-EnvProp $jN.Env 'SUSPECT_NATIVE_MODS_DIR')")
+        $classicLeak = $false
+        foreach ($k in @('SUSPECT_HOST_NAME', 'SUSPECT_HOST_NAME_HOLD', 'SUSPECT_CONFIG', 'SUSPICION_SEASON', 'SUSPICION_SEASONAL_FX', 'SUSPECT_FRAME_TIMES', 'SUSPECT_NATIVE_NO_MODS', 'SUSPECT_DATA_DIR', 'SUSPECT_CACHE_DIR')) {
+            if ($null -ne (Get-EnvProp $jN.Env $k)) { $classicLeak = $true }
+        }
+        Assert-True (-not $classicLeak) 'play-options: native plan env strips Classic vars and omits NO_MODS while mods are on' 'classic env leaked'
+        $nativeNote = if ($null -ne $jN) { (@($jN.Notes) -join ' | ') } else { '' }
+        $nativeNoteOk = $nativeNote -match 'Native engine: Fidelity 30 \(30 fps cap, frame generation off, (DLSS|FSR) Quality\)'
+        Assert-True $nativeNoteOk 'play-options: native plan note names Fidelity 30, cap 30, frame gen off and vendor quality' ("notes=$nativeNote")
+        $isRtx = $nativeNote -match 'DLSS Quality'
+        $nativePlanUntouched = ((Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $seedSettingsHash) -and ((Get-FileHash -LiteralPath $menuPath -Algorithm SHA256).Hash -eq $seedMenuHash) -and (@(Get-ChildItem -LiteralPath $backupsDir -Filter 'native-*.ini' -File -ErrorAction SilentlyContinue).Count -eq 0)
+        Assert-True $nativePlanUntouched 'play-options: native --plan writes no native INI and no backup' 'native tree changed'
+
+        $rNativeFg = Invoke-LauncherCliJson -ExePath $Exe -Arguments @('--plan', '--store', $Store, '--engine-mode', 'native', '--frame-gen', 'on') -ExtraEnv $nativeEnv
+        $jNF = $rNativeFg.Json
+        $nFgNote = if ($null -ne $jNF) { (@($jNF.Notes) -join ' | ') } else { '' }
+        $nFgOk = ($rNativeFg.ExitCode -eq 0) -and ($null -ne $jNF) -and ($jNF.EngineMode -eq 'native') -and ([bool]$jNF.FrameGenEnabled -eq $true) -and ($nFgNote -match 'frame gen 2x \(experimental\)') -and ((Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $seedSettingsHash)
+        Assert-True $nFgOk 'play-options: native --frame-gen on plan sets FrameGenEnabled=true and an experimental 2x note without writing settings.ini' ("exit=$($rNativeFg.ExitCode) notes=$nFgNote")
+
+        $rNativeNoMods = Invoke-LauncherCliJson -ExePath $Exe -Arguments @('--plan', '--store', $Store, '--engine-mode', 'native', '--no-mods') -ExtraEnv $nativeEnv
+        $jNM = $rNativeNoMods.Json
+        $noModsOk = ($rNativeNoMods.ExitCode -eq 0) -and ($null -ne $jNM) -and ([string](Get-EnvProp $jNM.Env 'SUSPECT_NATIVE_NO_MODS') -eq '1') -and ($null -eq (Get-EnvProp $jNM.Env 'SUSPECT_NATIVE_MODS_DIR'))
+        Assert-True $noModsOk 'play-options: native --no-mods plan sets SUSPECT_NATIVE_NO_MODS=1 and omits SUSPECT_NATIVE_MODS_DIR' ("nomods=$(Get-EnvProp $jNM.Env 'SUSPECT_NATIVE_NO_MODS') mods=$(Get-EnvProp $jNM.Env 'SUSPECT_NATIVE_MODS_DIR')")
+
+        $rNativeText = Invoke-LauncherCli -ExePath $Exe -Arguments @('--plan', '--store', $Store, '--engine-mode', 'native') -ExtraEnv $nativeEnv
+        $nText = [string]$rNativeText.StdOut
+        $nTextOk = ($rNativeText.ExitCode -eq 0) -and ($nText -match '(?m)^\s*engine mode\s*:\s*native\s*$') -and ($nText -match '(?m)^\s*frame gen\s*:\s*off') -and ($nText -match '(?m)^\s*native home\s*:') -and ($nText -match '(?m)^\s*native profile\s*:') -and ($nText -match 'settings\.ini') -and ($nText -match 'menu_style\.ini')
+        Assert-True $nTextOk 'play-options: native --plan text lists engine mode, frame gen, native home/profile, settings.ini, menu_style.ini' ("exit=$($rNativeText.ExitCode)")
+
+        # ---- 5. Native missing runtime / profile fail closed with exact errors ----
+        $missingExeMsg = "Native engine not found: $emptyNative\suspect-native.exe. Install Suspect Native once or choose Classic."
+        $rMissPlan = Invoke-LauncherCli -ExePath $Exe -Arguments @('--plan', '--store', $Store, '--engine-mode', 'native') -ExtraEnv $emptyEnv
+        $missPlanText = ([string]$rMissPlan.StdOut + [string]$rMissPlan.StdErr).Trim()
+        Assert-True (($rMissPlan.ExitCode -eq 1) -and ($missPlanText -like "*$missingExeMsg*")) 'play-options: native plan with no starter exits 1 and prints the exact missing-engine error' ("exit=$($rMissPlan.ExitCode) out=$missPlanText")
+        $rMissPlay = Invoke-LauncherCli -ExePath $Exe -Arguments @('--play', '--store', $Store, '--engine-mode', 'native') -ExtraEnv $emptyEnv
+        $missPlayText = ([string]$rMissPlay.StdOut + [string]$rMissPlay.StdErr).Trim()
+        Assert-True (($rMissPlay.ExitCode -eq 1) -and ($missPlayText -like "*$missingExeMsg*")) 'play-options: native --play with no starter exits 1 with the same error (no launch)' ("exit=$($rMissPlay.ExitCode) out=$missPlayText")
+        $missingProfileMsg = "Native profile not initialised under $starterOnly\home\data. Start Native once, then press PLAY again."
+        $rMissProfile = Invoke-LauncherCli -ExePath $Exe -Arguments @('--plan', '--store', $Store, '--engine-mode', 'native') -ExtraEnv $starterEnv
+        $missProfileText = ([string]$rMissProfile.StdOut + [string]$rMissProfile.StdErr).Trim()
+        Assert-True (($rMissProfile.ExitCode -eq 1) -and ($missProfileText -like "*$missingProfileMsg*")) 'play-options: native plan with starter but no profile exits 1 with the exact profile error' ("exit=$($rMissProfile.ExitCode) out=$missProfileText")
+
+        # ---- 6. Native Fidelity30 writer: keys, preservation, BOM/CRLF, backups, idempotence ----
+        $rWrite = Invoke-LauncherCli -ExePath $Exe -Arguments @('--write-config', '--store', $Store, '--engine-mode', 'native') -ExtraEnv $nativeEnv
+        $writeText = ([string]$rWrite.StdOut + [string]$rWrite.StdErr).Trim()
+        Assert-True ($rWrite.ExitCode -eq 0) 'play-options: --write-config --engine-mode native exits 0' ("exit=$($rWrite.ExitCode) out=$writeText")
+        $iniBytes = [System.IO.File]::ReadAllBytes($settingsPath)
+        $iniText = [System.Text.Encoding]::UTF8.GetString($iniBytes).TrimStart([char]0xFEFF)
+        $hasBom = ($iniBytes.Length -ge 3) -and ($iniBytes[0] -eq 0xEF) -and ($iniBytes[1] -eq 0xBB) -and ($iniBytes[2] -eq 0xBF)
+        $crlfOnly = ($iniText -match "`r`n") -and ($iniText -notmatch "(?<!`r)`n")
+        Assert-True ($hasBom -and $crlfOnly) 'play-options: native writer preserves UTF-8 BOM and CRLF newlines in settings.ini' ("bom=$hasBom crlf=$crlfOnly")
+        $pictureExpect = [ordered]@{ 'frame_rate' = '30'; 'frame_generation' = 'off'; 'upscaler_mode' = 'quality'; 'motion_blur' = 'off'; 'vignette' = 'off'; 'aim_vignette' = 'off' }
+        if ($isRtx) {
+            $pictureExpect['upscaler'] = 'dlss'; $pictureExpect['ray_tracing'] = 'hardware'; $pictureExpect['ray_reconstruction'] = 'on'; $pictureExpect['reflex'] = 'boost'; $pictureExpect['neural_rendering'] = 'off'
+        } else {
+            $pictureExpect['upscaler'] = 'fsr'; $pictureExpect['ray_tracing'] = 'off'
+        }
+        $pictureSection = Get-IniSectionText $iniText 'picture'
+        $pictureBad = @()
+        foreach ($k in $pictureExpect.Keys) {
+            $got = Get-IniValue $pictureSection $k
+            if ($got -ne $pictureExpect[$k]) { $pictureBad += "$k=$got(want $($pictureExpect[$k]))" }
+        }
+        Assert-True ($pictureBad.Count -eq 0) 'play-options: native writer sets [picture] Fidelity30 keys (frame_rate 30, frame_generation off, vendor fit)' ("vendor=$([bool]$isRtx) bad=" + ($pictureBad -join ','))
+        $untestedExpect = [ordered]@{
+            'object_detail_distance' = '0.75'; 'reflection_quality' = 'high'; 'mirror_quality' = 'high'; 'directional_shadow_quality' = 'medium'; 'local_shadow_quality' = 'medium'; 'shadow_soft_shadows' = 'medium'; 'bvh_quality' = 'high'; 'global_illumination_quality' = 'high'; 'rt_local_shadows' = 'high'; 'rt_directional_shadows' = 'low'; 'rt_lod_light_shadows' = 'on'; 'rt_dynamic_shadows' = 'on'; 'directional_screen_space_shadow_quality' = '2'; 'shadow_alpha_shadow_quality' = 'high'; 'shadow_alpha_tinted_shadows' = 'on'; 'shadow_grass_shadows' = 'high'; 'shadow_particle_shadows' = 'on'; 'lighting_quality' = 'high'; 'particle_quality' = 'high'; 'tessellation' = 'high'; 'subsurface_scatter_quality' = 'high'; 'decal_quality' = 'high'; 'hair_simulation_quality' = 'high'; 'hair_gpu_memory_budget' = 'high'; 'deepsurface_quality' = 'high'; 'fur_display_quality' = 'medium'; 'damage_models_enabled' = 'on'; 'decoration_texture_shift' = '0'; 'texture_upgrades_a_frame' = '20'; 'people_props_texture_limit' = 'ultra'; 'weapon_texture_limit' = 'high'; 'texture_streaming_quality' = 'high'; 'volumetrics_lighting_quality' = 'high'; 'volumetrics_raymarch_resolution_unclamped' = 'off'; 'water_lighting_quality' = 'high'; 'water_simulation_quality' = 'high'; 'water_surface_wave_sim_quality' = 'high'; 'timecycle_quality' = 'high'
+        }
+        $untestedSection = Get-IniSectionText $iniText 'untested'
+        $untestedBad = @()
+        foreach ($k in $untestedExpect.Keys) {
+            $got = Get-IniValue $untestedSection $k
+            if ($got -ne $untestedExpect[$k]) { $untestedBad += "$k=$got(want $($untestedExpect[$k]))" }
+        }
+        Assert-True ($untestedBad.Count -eq 0) 'play-options: native writer sets all 38 [untested] Fidelity30 keys' ("bad=" + (($untestedBad | Select-Object -First 6) -join ','))
+        $preservedOk = ($iniText -match '(?m)^\s*;\s*native settings kept\s*$') -and ((Get-IniValue $iniText 'resolution') -eq '1920x1080') -and ((Get-IniValue $iniText 'custom_key') -eq 'keepme') -and ((Get-IniValue $iniText 'keep') -eq '1') -and ($iniText -match '(?m)^\[other\]\s*$') -and ($iniText -notmatch '(?m)^\s*vehicle_') -and ($iniText -notmatch '(?m)^\s*(dlss_preset|rr_preset)\s*=') -and ($iniText -notmatch 'fg_backend')
+        Assert-True $preservedOk 'play-options: native writer preserves comments, unrelated keys/sections and omits vehicle/dlss_preset/TOML keys' 'preservation check failed'
+        $menuText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($menuPath))
+        $menuOk = ((Get-IniValue $menuText 'console') -eq 'series-x') -and ((Get-IniValue $menuText 'tearing') -eq '0') -and ((Get-IniValue $menuText 'aniso') -eq '16') -and ((Get-IniValue $menuText 'controls') -eq 'mnk') -and ((Get-IniValue $menuText 'pc_controls') -eq 'suspect') -and ((Get-IniValue $menuText 'resolution_fitted') -eq '1') -and ($menuText -notmatch '(?m)^\[')
+        Assert-True $menuOk 'play-options: native writer sets menu_style console=series-x, tearing=0, aniso=16 and keeps controls keys flat' ("text=$($menuText -replace "`r`n",' / ')")
+        $bkSettings = @(Get-ChildItem -LiteralPath $backupsDir -Filter 'native-*-settings-*.ini' -File -ErrorAction SilentlyContinue)
+        $bkMenu = @(Get-ChildItem -LiteralPath $backupsDir -Filter 'native-*-menu-style-*.ini' -File -ErrorAction SilentlyContinue)
+        $bkOk = ($bkSettings.Count -eq 1) -and ($bkMenu.Count -eq 1) -and ((Get-FileHash -LiteralPath $bkSettings[0].FullName -Algorithm SHA256).Hash -eq $seedSettingsHash) -and ((Get-FileHash -LiteralPath $bkMenu[0].FullName -Algorithm SHA256).Hash -eq $seedMenuHash) -and ($bkSettings[0].Name -match '^native-7952987A-settings-\d{8}-\d{6}\.ini$') -and ($bkMenu[0].Name -match '^native-7952987A-menu-style-\d{8}-\d{6}\.ini$')
+        Assert-True $bkOk 'play-options: native writer backs up both original INIs under backups\native-<profile>-<kind>-<stamp>.ini' ("settings=$(($bkSettings | ForEach-Object Name) -join ',') menu=$(($bkMenu | ForEach-Object Name) -join ',')")
+        $iniHash1 = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash
+        $menuHash1 = (Get-FileHash -LiteralPath $menuPath -Algorithm SHA256).Hash
+        $rWrite2 = Invoke-LauncherCli -ExePath $Exe -Arguments @('--write-config', '--store', $Store, '--engine-mode', 'native') -ExtraEnv $nativeEnv
+        $bkSettings2 = @(Get-ChildItem -LiteralPath $backupsDir -Filter 'native-*-settings-*.ini' -File -ErrorAction SilentlyContinue)
+        $bkMenu2 = @(Get-ChildItem -LiteralPath $backupsDir -Filter 'native-*-menu-style-*.ini' -File -ErrorAction SilentlyContinue)
+        $idemOk = ($rWrite2.ExitCode -eq 0) -and ((Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $iniHash1) -and ((Get-FileHash -LiteralPath $menuPath -Algorithm SHA256).Hash -eq $menuHash1) -and ($bkSettings2.Count -eq 1) -and ($bkMenu2.Count -eq 1)
+        Assert-True $idemOk 'play-options: second native write is byte-identical and creates no extra backups' ("exit=$($rWrite2.ExitCode) settingsBackups=$($bkSettings2.Count) menuBackups=$($bkMenu2.Count)")
+
+        $rWriteFg = Invoke-LauncherCli -ExePath $Exe -Arguments @('--write-config', '--store', $Store, '--engine-mode', 'native', '--frame-gen', 'on') -ExtraEnv $nativeEnv
+        $iniFgText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($settingsPath)).TrimStart([char]0xFEFF)
+        $bkSettings3 = @(Get-ChildItem -LiteralPath $backupsDir -Filter 'native-*-settings-*.ini' -File -ErrorAction SilentlyContinue)
+        $bkMenu3 = @(Get-ChildItem -LiteralPath $backupsDir -Filter 'native-*-menu-style-*.ini' -File -ErrorAction SilentlyContinue)
+        $wantGen = if ($isRtx) { 'dlss' } else { 'fsr' }
+        $fgWriteOk = ($rWriteFg.ExitCode -eq 0) -and ((Get-IniValue $iniFgText 'frame_rate') -eq '30') -and ((Get-IniValue $iniFgText 'frame_generation') -eq '2x') -and ((Get-IniValue $iniFgText 'frame_generator') -eq $wantGen) -and ($bkSettings3.Count -eq 2) -and ($bkMenu3.Count -eq 1)
+        Assert-True $fgWriteOk 'play-options: native --frame-gen on writes frame_generation=2x + vendor frame_generator, keeps frame_rate 30, backs up only settings.ini' ("exit=$($rWriteFg.ExitCode) fg=$(Get-IniValue $iniFgText 'frame_generation') gen=$(Get-IniValue $iniFgText 'frame_generator') bkS=$($bkSettings3.Count) bkM=$($bkMenu3.Count)")
+        $rWriteOff = Invoke-LauncherCli -ExePath $Exe -Arguments @('--write-config', '--store', $Store, '--engine-mode', 'native', '--frame-gen', 'off') -ExtraEnv $nativeEnv
+        $iniOffText = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($settingsPath)).TrimStart([char]0xFEFF)
+        $bkSettings4 = @(Get-ChildItem -LiteralPath $backupsDir -Filter 'native-*-settings-*.ini' -File -ErrorAction SilentlyContinue)
+        $fgOffOk = ($rWriteOff.ExitCode -eq 0) -and ((Get-IniValue $iniOffText 'frame_generation') -eq 'off') -and ((Get-IniValue $iniOffText 'frame_rate') -eq '30') -and ($bkSettings4.Count -eq 3)
+        Assert-True $fgOffOk 'play-options: native --frame-gen off restores frame_generation=off with frame_rate 30' ("exit=$($rWriteOff.ExitCode) fg=$(Get-IniValue $iniOffText 'frame_generation') rate=$(Get-IniValue $iniOffText 'frame_rate') bkS=$($bkSettings4.Count)")
+
+        # ---- 7. UI: Home Play Options at 1360x880 ----
+        Reset-Store -Root $Store -LastPage 'home' -Static
+        Write-NativeRootSeed $nativeRoot 'full'
+        if (Test-Path -LiteralPath $backupsDir) { Remove-Item -LiteralPath $backupsDir -Recurse -Force }
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv $nativeEnv
+        if ($null -eq $proc) { Fail 'play-options: launcher window starts' 'no main window within 20s'; return }
+        Pass 'play-options: launcher window starts'
+        Assert-True ($proc.ClientW -eq 1360 -and $proc.ClientH -eq 880) 'play-options: shell client is 1360x880' "client=$($proc.ClientW)x$($proc.ClientH)"
+        Assert-True ($proc.Dpi -eq 96) 'play-options: display DPI is 96 (100%)' "dpi=$($proc.Dpi)"
+        Start-Sleep -Milliseconds 500
+        $j0 = Read-JsonRetry $jsonPath
+        $defaultOk = ($null -ne $j0) -and (($null -eq $j0.EngineMode) -or ($j0.EngineMode -eq 'classic')) -and (($null -eq $j0.FrameGenEnabled) -or (-not [bool]$j0.FrameGenEnabled))
+        Assert-True $defaultOk 'play-options: legacy store (no EngineMode/FrameGenEnabled) defaults to Classic and frame gen off' ("EngineMode=$($j0.EngineMode) FrameGenEnabled=$($j0.FrameGenEnabled)")
+        [SClick]::Move($proc.Shell, 900, 620); Start-Sleep -Milliseconds 260
+        $shotClassic = Save-Shot $proc.Main 'play-options-00-home-classic-1360.png'
+        Assert-True ($shotClassic.Colors -gt 8) 'play-options: Home page painted at 1360x880' "colors=$($shotClassic.Colors)"
+
+        Click-At $proc.Shell 319.5 302
+        $okNative = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
+        $jNui = Read-JsonRetry $jsonPath
+        Assert-True $okNative 'play-options: clicking Native (319.5,302) sets EngineMode=native' ("EngineMode=$($jNui.EngineMode)")
+        Assert-True ([bool]$jNui.FrameGenEnabled -eq $false) 'play-options: switching to Native leaves FrameGenEnabled false' ("FrameGenEnabled=$($jNui.FrameGenEnabled)")
+        [SClick]::Move($proc.Shell, 900, 620); Start-Sleep -Milliseconds 300
+        $shotNative = Save-Shot $proc.Main 'play-options-01-home-native-1360.png'
+        $gutterDiff = Get-ShotRectDiffCount $shotClassic.Path $shotNative.Path 276 286 444 318 24
+        Assert-True ($gutterDiff -gt 10) 'play-options: Native selected repaints the engine switch gutter (classic vs native shots differ)' "diffPixels=$gutterDiff"
+
+        Click-At $proc.Shell 400.5 302
+        $okClassic = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
+        Assert-True $okClassic 'play-options: clicking Classic (400.5,302) sets EngineMode=classic'
+        [SClick]::Move($proc.Shell, 900, 620); Start-Sleep -Milliseconds 300
+        $shotClassic2 = Save-Shot $proc.Main 'play-options-02-home-classic-again-1360.png'
+        $gutterDiff2 = Get-ShotRectDiffCount $shotNative.Path $shotClassic2.Path 276 286 444 318 24
+        Assert-True ($gutterDiff2 -gt 10) 'play-options: Classic selected repaints the engine switch gutter (native vs classic shots differ)' "diffPixels=$gutterDiff2"
+
+        Click-At $proc.Shell 360 362
+        $okFgOn = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $true -TimeoutMs 2500
+        Assert-True $okFgOn 'play-options: clicking frame-gen row (360,362) sets FrameGenEnabled=true'
+        [SClick]::Move($proc.Shell, 900, 620); Start-Sleep -Milliseconds 300
+        $shotFgOn = Save-Shot $proc.Main 'play-options-03-home-fg-on-1360.png'
+        $rowDiff = Get-ShotRectDiffCount $shotClassic2.Path $shotFgOn.Path 276 348 444 376 24
+        Assert-True ($rowDiff -gt 10) 'play-options: frame gen On repaints the frame-gen row' "diffPixels=$rowDiff"
+        Click-At $proc.Shell 360 362
+        $okFgOff = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $false -TimeoutMs 2500
+        Assert-True $okFgOff 'play-options: second frame-gen click sets FrameGenEnabled=false'
+        [SClick]::Move($proc.Shell, 900, 620); Start-Sleep -Milliseconds 300
+        $shotFgOff = Save-Shot $proc.Main 'play-options-04-home-fg-off-1360.png'
+        $rowDiff2 = Get-ShotRectDiffCount $shotFgOn.Path $shotFgOff.Path 276 348 444 376 24
+        Assert-True ($rowDiff2 -gt 10) 'play-options: frame gen Off repaints the frame-gen row' "diffPixels=$rowDiff2"
+
+        # Hit extents: outside the gutter (caption, gap, vendor hint, right of frame-gen row) is inert.
+        foreach ($pt in @(@(450, 302), @(350, 278), @(350, 324), @(450, 362))) {
+            Click-At $proc.Shell $pt[0] $pt[1]
+            Start-Sleep -Milliseconds 260
+        }
+        $jInert = Read-JsonRetry $jsonPath
+        $inertOk = ($null -ne $jInert) -and ($jInert.EngineMode -eq 'classic') -and (-not [bool]$jInert.FrameGenEnabled) -and ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) -and (Test-Alive $proc)
+        Assert-True $inertOk 'play-options: clicks outside the gutter hits (450,302 / 350,278 / 350,324 / 450,362) leave Play Options unchanged' ("EngineMode=$($jInert.EngineMode) FrameGenEnabled=$($jInert.FrameGenEnabled)")
+
+        # Native disables Benchmark; Classic navigates to Performance.
+        Click-At $proc.Shell 319.5 302
+        $okNative2 = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
+        Assert-True $okNative2 'play-options: Native re-selected for Benchmark check'
+        Start-Sleep -Milliseconds 350
+        $benchX = 254.0 + 200.0 + 248.0 + 12.0 + 75.0
+        $benchY = 82.0 + 222.0 + 19.0
+        Click-At $proc.Shell $benchX $benchY
+        Start-Sleep -Milliseconds 650
+        $jBench = Read-JsonRetry $jsonPath
+        $nativeBenchOk = ($null -ne $jBench) -and ($jBench.LastPage -eq 'home') -and ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) -and (Test-Alive $proc)
+        Assert-True $nativeBenchOk 'play-options: Benchmark is disabled in Native mode (click leaves LastPage=home)' ("LastPage=$($jBench.LastPage)")
+
+        # Persistence: Native + frame gen on, stop, restart.
+        Click-At $proc.Shell 360 362
+        $okFgOn2 = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $true -TimeoutMs 2500
+        Assert-True $okFgOn2 'play-options: frame gen enabled while Native is selected'
+        $jPersist = Read-JsonRetry $jsonPath
+        Assert-True (($null -ne $jPersist) -and ($jPersist.EngineMode -eq 'native') -and ([bool]$jPersist.FrameGenEnabled -eq $true)) 'play-options: launcher.json holds EngineMode=native and FrameGenEnabled=true before restart' ("EngineMode=$($jPersist.EngineMode) FrameGenEnabled=$($jPersist.FrameGenEnabled)")
+        [SClick]::Move($proc.Shell, 900, 620); Start-Sleep -Milliseconds 300
+        $shotNativeFg = Save-Shot $proc.Main 'play-options-05-native-fg-on-1360.png'
+        $fgRowNativeDiff = Get-ShotRectDiffCount $shotNative.Path $shotNativeFg.Path 276 348 444 376 24
+        Assert-True ($fgRowNativeDiff -gt 10) 'play-options: frame gen On repaints the row while Native is selected' "diffPixels=$fgRowNativeDiff"
+        Stop-Launcher $proc
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv $nativeEnv
+        if ($null -eq $proc) { Fail 'play-options: launcher restarts for persistence check' 'no main window within 20s'; return }
+        Pass 'play-options: launcher restarts for persistence check'
+        Start-Sleep -Milliseconds 500
+        $jRestart = Read-JsonRetry $jsonPath
+        $persistOk = ($null -ne $jRestart) -and ($jRestart.EngineMode -eq 'native') -and ([bool]$jRestart.FrameGenEnabled -eq $true)
+        Assert-True $persistOk 'play-options: EngineMode=native and FrameGenEnabled=true persist across restart' ("EngineMode=$($jRestart.EngineMode) FrameGenEnabled=$($jRestart.FrameGenEnabled)")
+        [SClick]::Move($proc.Shell, 900, 620); Start-Sleep -Milliseconds 300
+        $shotRestart = Save-Shot $proc.Main 'play-options-06-restart-native-fg.png'
+        $gutterRestartDiff = Get-ShotRectDiffCount $shotClassic.Path $shotRestart.Path 276 286 444 318 24
+        $rowRestartDiff = Get-ShotRectDiffCount $shotClassic.Path $shotRestart.Path 276 348 444 376 24
+        Assert-True (($gutterRestartDiff -gt 10) -and ($rowRestartDiff -gt 10)) 'play-options: restarted Home paints Native selected and frame gen On' "gutter=$gutterRestartDiff row=$rowRestartDiff"
+
+        # --plan from the store reflects both saved settings (no CLI override).
+        $rStorePlan = Invoke-LauncherCliJson -ExePath $Exe -Arguments @('--plan', '--store', $Store) -ExtraEnv $nativeEnv
+        $jSP = $rStorePlan.Json
+        $spNote = if ($null -ne $jSP) { (@($jSP.Notes) -join ' | ') } else { '' }
+        $spOk = ($rStorePlan.ExitCode -eq 0) -and ($null -ne $jSP) -and ($jSP.EngineMode -eq 'native') -and ([bool]$jSP.FrameGenEnabled -eq $true) -and ([string]$jSP.EngineExe -ieq $starterPath) -and ([string]$jSP.NativeProfileDir -ieq $profilePath) -and ($spNote -match 'frame gen 2x \(experimental\)')
+        Assert-True $spOk 'play-options: --plan from the store reflects EngineMode=native + FrameGenEnabled=true with the experimental note' ("exit=$($rStorePlan.ExitCode) mode=$($jSP.EngineMode) fg=$($jSP.FrameGenEnabled) notes=$spNote")
+        $storePlanUntouched = ((Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $seedSettingsHash) -and ((Get-FileHash -LiteralPath $menuPath -Algorithm SHA256).Hash -eq $seedMenuHash)
+        Assert-True $storePlanUntouched 'play-options: store --plan still writes no native INI' 'native tree changed'
+
+        # ---- 8. Minimum window 1240x850: same absolute hit targets work ----
+        [SClick]::SetWindowPos($proc.Main, [IntPtr]::Zero, 40, 30, 1240, 850, 0x0014) | Out-Null
+        Start-Sleep -Milliseconds 650
+        $crMin = New-Object SClick+RECT
+        [SClick]::GetClientRect($proc.Shell, [ref]$crMin) | Out-Null
+        $cwMin = $crMin.R - $crMin.L; $chMin = $crMin.B - $crMin.T
+        Assert-True (($cwMin -eq 1240) -and ($chMin -eq 850)) 'play-options: window resizes to 1240x850' "client=${cwMin}x${chMin}"
+        [SClick]::Move($proc.Shell, 900, 600); Start-Sleep -Milliseconds 300
+        $shotMinNative = Save-Shot $proc.Main 'play-options-07-min-native-fg-1240x850.png'
+        Assert-True ($shotMinNative.Colors -gt 8) 'play-options: Home paints at 1240x850' "colors=$($shotMinNative.Colors)"
+        Click-At $proc.Shell 400.5 302
+        $minCls = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
+        Assert-True $minCls 'play-options: at 1240x850 clicking Classic (400.5,302) sets EngineMode=classic'
+        [SClick]::Move($proc.Shell, 900, 600); Start-Sleep -Milliseconds 300
+        $shotMinClassic = Save-Shot $proc.Main 'play-options-08-min-classic-fg-1240x850.png'
+        $minGutterDiff = Get-ShotRectDiffCount $shotMinNative.Path $shotMinClassic.Path 276 286 444 318 24
+        Assert-True ($minGutterDiff -gt 10) 'play-options: at 1240x850 Native vs Classic shots differ in the gutter' "diffPixels=$minGutterDiff"
+        Click-At $proc.Shell 360 362
+        $minFgOff = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $false -TimeoutMs 2500
+        Assert-True $minFgOff 'play-options: at 1240x850 clicking frame-gen row (360,362) sets FrameGenEnabled=false'
+        [SClick]::Move($proc.Shell, 900, 600); Start-Sleep -Milliseconds 300
+        $shotMinClassicOff = Save-Shot $proc.Main 'play-options-09-min-classic-off-1240x850.png'
+        $minRowDiff = Get-ShotRectDiffCount $shotMinClassic.Path $shotMinClassicOff.Path 276 348 444 376 24
+        Assert-True ($minRowDiff -gt 10) 'play-options: at 1240x850 frame gen On vs Off shots differ in the row' "diffPixels=$minRowDiff"
+        Click-At $proc.Shell 319.5 302
+        $minNat = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
+        Click-At $proc.Shell 360 362
+        $minFgOn = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $true -TimeoutMs 2500
+        $jMin = Read-JsonRetry $jsonPath
+        Assert-True (($minNat -and $minFgOn) -and ($null -ne $jMin) -and ($jMin.EngineMode -eq 'native') -and ([bool]$jMin.FrameGenEnabled -eq $true)) 'play-options: at 1240x850 clicking Native + frame-gen sets native/true' ("EngineMode=$($jMin.EngineMode) FrameGenEnabled=$($jMin.FrameGenEnabled)")
+        Click-At $proc.Shell 400.5 302
+        $minCls2 = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
+        Click-At $proc.Shell 360 362
+        $minFgOff2 = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $false -TimeoutMs 2500
+        $jMin2 = Read-JsonRetry $jsonPath
+        Assert-True (($minCls2 -and $minFgOff2) -and ($null -ne $jMin2) -and ($jMin2.EngineMode -eq 'classic') -and (-not [bool]$jMin2.FrameGenEnabled)) 'play-options: at 1240x850 clicking Classic + frame-gen sets classic/false' ("EngineMode=$($jMin2.EngineMode) FrameGenEnabled=$($jMin2.FrameGenEnabled)")
+
+        # Classic Benchmark still navigates to Performance (bench disabled only in Native).
+        Click-At $proc.Shell $benchX $benchY
+        $okBench = Wait-JsonField -Path $jsonPath -Field 'LastPage' -Expected 'performance' -TimeoutMs 2500
+        Assert-True $okBench 'play-options: Benchmark still works in Classic mode (opens Performance)' ("LastPage=$(Get-LastPage $jsonPath)")
+        $navHits = Get-SidebarHits 'performance'
+        $navHome = $navHits['nav:play']
+        Click-At $proc.Shell $navHome[0] $navHome[1]
+        $okHome = Wait-JsonField -Path $jsonPath -Field 'LastPage' -Expected 'home' -TimeoutMs 2500
+        Assert-True $okHome 'play-options: sidebar Play returns to Home' ("LastPage=$(Get-LastPage $jsonPath)")
+        Assert-True ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) 'play-options: no dialog throughout 1360x880/1240x850 switches'
+        Assert-True (Test-Alive $proc) 'play-options: launcher alive after all Play Options clicks'
+
+        # UI switching never writes native INIs or creates backups (no config write until launch).
+        $uiNoWrite = ((Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $seedSettingsHash) -and ((Get-FileHash -LiteralPath $menuPath -Algorithm SHA256).Hash -eq $seedMenuHash) -and (@(Get-ChildItem -LiteralPath $backupsDir -Filter 'native-*.ini' -File -ErrorAction SilentlyContinue).Count -eq 0)
+        Assert-True $uiNoWrite 'play-options: UI switches persist launcher.json only; native INIs stay byte-identical with no backups' 'native tree changed during UI switches'
+
+        # --write-config without --engine-mode still defaults to the Classic TOML writer,
+        # even when the store's saved EngineMode is native (design §3 CLI contract).
+        Click-At $proc.Shell 319.5 302
+        $okDefNative = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
+        Click-At $proc.Shell 360 362
+        $okDefFg = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $true -TimeoutMs 2500
+        $jDef = Read-JsonRetry $jsonPath
+        Assert-True (($okDefNative -and $okDefFg) -and ($null -ne $jDef) -and ($jDef.EngineMode -eq 'native') -and ([bool]$jDef.FrameGenEnabled -eq $true)) 'play-options: store back to native/frame-gen-on for the --write-config default check' ("EngineMode=$($jDef.EngineMode) FrameGenEnabled=$($jDef.FrameGenEnabled)")
+        $rWriteDefault = Invoke-LauncherCli -ExePath $Exe -Arguments @('--write-config', '--store', $Store) -ExtraEnv $nativeEnv
+        $writeDefaultText = ([string]$rWriteDefault.StdOut + [string]$rWriteDefault.StdErr).Trim()
+        $writeDefaultOk = ($rWriteDefault.ExitCode -eq 0) -and ($writeDefaultText -match 'suspect\.toml') -and ($writeDefaultText -notmatch 'Native Fidelity 30') -and ((Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $seedSettingsHash) -and ((Get-FileHash -LiteralPath $menuPath -Algorithm SHA256).Hash -eq $seedMenuHash)
+        Assert-True $writeDefaultOk 'play-options: --write-config with no --engine-mode defaults to Classic TOML even when launcher.json says native' ("exit=$($rWriteDefault.ExitCode) out=$writeDefaultText")
+
+        # Put the store back to Classic/frame-gen off for the missing-root restart check.
+        Click-At $proc.Shell 400.5 302
+        $okResetCls = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
+        Click-At $proc.Shell 360 362
+        $okResetFg = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $false -TimeoutMs 2500
+        $jReset = Read-JsonRetry $jsonPath
+        Assert-True (($okResetCls -and $okResetFg) -and ($null -ne $jReset) -and ($jReset.EngineMode -eq 'classic') -and (-not [bool]$jReset.FrameGenEnabled)) 'play-options: store returned to classic/frame-gen-off before missing-root restart' ("EngineMode=$($jReset.EngineMode) FrameGenEnabled=$($jReset.FrameGenEnabled)")
+
+        Stop-Launcher $proc
+
+        # ---- 9. Native missing runtime: store stays Classic, Native clickable then switch back ----
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv $emptyGuiEnv
+        if ($null -eq $proc) { Fail 'play-options: launcher restarts with missing native root' 'no main window within 20s'; return }
+        Pass 'play-options: launcher restarts with missing native root'
+        Start-Sleep -Milliseconds 450
+        $jMissUi = Read-JsonRetry $jsonPath
+        Assert-True (($null -ne $jMissUi) -and ($jMissUi.EngineMode -eq 'classic') -and (-not [bool]$jMissUi.FrameGenEnabled)) 'play-options: store stays Classic/frame-gen Off when native root is missing' ("EngineMode=$($jMissUi.EngineMode) FrameGenEnabled=$($jMissUi.FrameGenEnabled)")
+        Click-At $proc.Shell 319.5 302
+        $missNat = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
+        Assert-True $missNat 'play-options: missing native root does not hide the switch (Native selectable; launch error is the gate)' 'EngineMode did not change to native'
+
+        # P3-4: GUI PLAY in Native mode with missing starter -> visible preflight error, no crash, home:play usable.
+        [SClick]::SetWindowPos($proc.Main, [IntPtr]::Zero, 40, 30, 1900, 900, 0x0014) | Out-Null
+        Start-Sleep -Milliseconds 650
+        [SClick]::Move($proc.Shell, 900, 500); Start-Sleep -Milliseconds 250
+        $shotMissReady = Save-Shot $proc.Main 'play-options-10-missing-root-native-ready.png'
+        Click-At $proc.Shell 578 323
+        Start-Sleep -Milliseconds 1100
+        $missPlayAlive = Test-Alive $proc
+        $missPlayDialog = ([SClick]::FindDialog([uint32]$proc.Pid) -ne [IntPtr]::Zero)
+        [SClick]::Move($proc.Shell, 900, 500); Start-Sleep -Milliseconds 250
+        $shotMissPlay = Save-Shot $proc.Main 'play-options-11-missing-root-play-error.png'
+        $ocrMissPlay = Get-StatusBarTextOcr $shotMissPlay.Path
+        Write-Host "  missing-root PLAY status OCR: $ocrMissPlay"
+        Assert-True ($missPlayAlive -and (-not $missPlayDialog)) 'play-options: missing-root GUI PLAY does not crash or open a dialog' ("alive=$missPlayAlive dialog=$missPlayDialog")
+        Assert-True (Test-OcrApproxFragment $ocrMissPlay 'Preflight blocked') 'play-options: missing-root GUI PLAY paints a preflight-blocked status error' ("ocr=$ocrMissPlay")
+        Assert-True (Test-OcrApproxFragment $ocrMissPlay 'Native engine not found') 'play-options: missing-root GUI PLAY error contains Native engine not found' ("ocr=$ocrMissPlay")
+        Assert-True (Test-OcrApproxFragment $ocrMissPlay 'suspect-native.exe' 0.15) 'play-options: missing-root GUI PLAY error contains suspect-native.exe' ("ocr=$ocrMissPlay")
+        Assert-True (Test-OcrApproxFragment $ocrMissPlay 'Install Suspect Native once or choose Classic.') 'play-options: missing-root GUI PLAY error contains Install Suspect Native once or choose Classic.' ("ocr=$ocrMissPlay")
+
+        Click-At $proc.Shell 400.5 302
+        $missCls = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
+        Assert-True $missCls 'play-options: switching back to Classic with missing native root persists classic' ("EngineMode=$($jMissUi.EngineMode)")
+
+        # home:play is usable again after the error: switch Native, click PLAY again, same visible error.
+        Click-At $proc.Shell 319.5 302
+        $missNat2 = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
+        Click-At $proc.Shell 578 323
+        Start-Sleep -Milliseconds 1100
+        $missAgainAlive = Test-Alive $proc
+        $missAgainDialog = ([SClick]::FindDialog([uint32]$proc.Pid) -ne [IntPtr]::Zero)
+        [SClick]::Move($proc.Shell, 900, 500); Start-Sleep -Milliseconds 250
+        $shotMissPlay2 = Save-Shot $proc.Main 'play-options-12-missing-root-play-again.png'
+        $ocrMissPlay2 = Get-StatusBarTextOcr $shotMissPlay2.Path
+        Write-Host "  missing-root PLAY again status OCR: $ocrMissPlay2"
+        $missAgainOk = $missNat2 -and $missAgainAlive -and (-not $missAgainDialog) -and
+            (Test-OcrApproxFragment $ocrMissPlay2 'Native engine not found') -and
+            (Test-OcrApproxFragment $ocrMissPlay2 'suspect-native.exe' 0.15) -and
+            (Test-OcrApproxFragment $ocrMissPlay2 'Install Suspect Native once or choose Classic.')
+        Assert-True $missAgainOk 'play-options: missing-root home:play is usable again after the error (second PLAY re-shows the same error, no crash)' ("native=$missNat2 alive=$missAgainAlive dialog=$missAgainDialog ocr=$ocrMissPlay2")
+        Click-At $proc.Shell 400.5 302
+        $missCls2 = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
+        Assert-True $missCls2 'play-options: switching back to Classic after the missing-root PLAY error persists classic' ("EngineMode=$($jMissUi.EngineMode)")
+        Assert-True ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) 'play-options: no dialog with missing native root'
+        Assert-True (Test-Alive $proc) 'play-options: launcher alive with missing native root'
+
+        # ---- 10. Close launcher during active Native session stops starter + runtime trees ----
+        $closeCompiled = $false
+        try {
+            New-FakeNativeSessionRoot $closeRoot
+            $closeCompiled = (Test-Path -LiteralPath (Join-Path $closeRoot 'suspect-native.exe')) -and (Test-Path -LiteralPath (Join-Path $closeRoot 'native\suspect-native.exe'))
+            Assert-True $closeCompiled 'play-options: close-while-native: fake starter and dummy runtime compiled' ("root=$closeRoot")
+        } catch {
+            Fail 'play-options: close-while-native: fake starter and dummy runtime compiled' $_.Exception.Message
+        }
+        if ($closeCompiled) {
+            Stop-Launcher $proc
+            $proc = $null
+            $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ $script:NativeRootEnv = $closeRoot }
+            if ($null -eq $proc) {
+                Fail 'play-options: close-while-native: launcher starts for fake Native session' 'no main window within 20s'
+            } else {
+                Pass 'play-options: close-while-native: launcher starts for fake Native session'
+                Start-Sleep -Milliseconds 450
+                Click-At $proc.Shell 319.5 302
+                $closeNat = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
+                Assert-True $closeNat 'play-options: close-while-native: Native mode selected' 'EngineMode did not change to native'
+                Click-At $proc.Shell 578 323
+                $closePids = $null
+                $pidSw = [System.Diagnostics.Stopwatch]::StartNew()
+                while ($pidSw.ElapsedMilliseconds -lt 12000) {
+                    $closePids = Read-FakeNativePids $closePidsFile
+                    if ($null -ne $closePids -and (Test-ProcessAliveById $closePids.Starter) -and (Test-ProcessAliveById $closePids.Runtime)) { break }
+                    Start-Sleep -Milliseconds 150
+                }
+                $pidsAlive = ($null -ne $closePids) -and (Test-ProcessAliveById $closePids.Starter) -and (Test-ProcessAliveById $closePids.Runtime)
+                $sessionPath = Join-Path $Store 'state\session.json'
+                $sessionObj = if ($pidsAlive) { Read-JsonRetry $sessionPath } else { $null }
+                $sessionActive = $pidsAlive -and ($null -ne $sessionObj) -and ([string]$sessionObj.engineMode -eq 'native') -and ([int]$sessionObj.pid -eq [int]$closePids.Starter)
+                Assert-True $sessionActive 'play-options: close-while-native: PLAY starts fake starter + dummy runtime and native session.json is active' ("pids=$closePids alive=$(Test-Alive $proc) dialog=$([SClick]::FindDialog([uint32]$proc.Pid) -ne [IntPtr]::Zero)")
+                Start-Sleep -Milliseconds 800
+                $beforeCloseAlive = ($null -ne $closePids) -and (Test-ProcessAliveById $closePids.Starter) -and (Test-ProcessAliveById $closePids.Runtime) -and (Test-Alive $proc)
+                Assert-True $beforeCloseAlive 'play-options: close-while-native: launcher, starter and runtime are all alive before close' ("starter=$($closePids.Starter) runtime=$($closePids.Runtime)")
+                if ($null -ne $closePids) {
+                    [SClick]::PostMessage($proc.Main, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+                    $exitSw = [System.Diagnostics.Stopwatch]::StartNew()
+                    while ($exitSw.ElapsedMilliseconds -lt 12000) {
+                        if ($proc.Process.HasExited) { break }
+                        Start-Sleep -Milliseconds 120
+                    }
+                    $launcherExited = $false
+                    try { $launcherExited = $proc.Process.HasExited } catch { $launcherExited = $true }
+                    Assert-True $launcherExited 'play-options: close-while-native: WM_CLOSE exits the launcher' 'launcher still running after 12s'
+                    $launcherExitCode = -1
+                    if ($launcherExited) {
+                        try { $proc.Process.Refresh(); $launcherExitCode = $proc.Process.ExitCode } catch { $launcherExitCode = -2 }
+                    }
+                    Assert-True ($launcherExited -and ($launcherExitCode -eq 0)) 'play-options: close-while-native: WM_CLOSE exits the launcher with exit code 0' ("exited=$launcherExited exitCode=$launcherExitCode")
+                    $goneSw = [System.Diagnostics.Stopwatch]::StartNew()
+                    $starterAlive = $true; $runtimeAlive = $true
+                    while ($goneSw.ElapsedMilliseconds -lt 6000) {
+                        $starterAlive = Test-ProcessAliveById $closePids.Starter
+                        $runtimeAlive = Test-ProcessAliveById $closePids.Runtime
+                        if ((-not $starterAlive) -and (-not $runtimeAlive)) { break }
+                        Start-Sleep -Milliseconds 150
+                    }
+                    Assert-True (-not $starterAlive) 'play-options: close-while-native: starter process tree is gone after window close' ("pid=$($closePids.Starter)")
+                    Assert-True (-not $runtimeAlive) 'play-options: close-while-native: runtime process tree is gone after window close' ("pid=$($closePids.Runtime)")
+                    $leftover = @()
+                    try { $leftover = @(Get-CimInstance Win32_Process -Filter "Name='suspect-native.exe'" -ErrorAction SilentlyContinue | Where-Object { ([string]$_.ExecutablePath).StartsWith($closeRoot, [StringComparison]::OrdinalIgnoreCase) }) } catch { }
+                    Assert-True ($leftover.Count -eq 0) 'play-options: close-while-native: no suspect-native process remains under the fake root' ("leftover=$($leftover.Count)")
+                }
+            }
+        }
+    } catch {
+        Fail 'play-options: unexpected exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc
+        try { Stop-FakeNativeProcesses $closePidsFile $closeRoot } catch { }
+        if (Test-Path -LiteralPath $emptyGui) { Remove-Item -LiteralPath $emptyGui -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 try {
@@ -4081,11 +5032,11 @@ try {
         }
     }
     if ($Scenario -contains 'all' -or $requested.Count -eq 0) {
-        $requested = @('mods-remove', 'nav', 'controls', 'models', 'extras', 'seasons', 'season-selector', 'scanner', 'music', 'music-account', 'preflight', 'sessions', 'log-digest', 'mods-conflicts', 'settings-backup')
+        $requested = @('mods-remove', 'nav', 'controls', 'models', 'extras', 'seasons', 'season-selector', 'scanner', 'music', 'music-account', 'preflight', 'sessions', 'log-digest', 'mods-conflicts', 'settings-backup', 'play-options')
     }
-    $valid = @('mods-remove', 'nav', 'controls', 'models', 'extras', 'seasons', 'season-selector', 'scanner', 'music', 'music-account', 'preflight', 'sessions', 'log-digest', 'mods-conflicts', 'settings-backup')
+    $valid = @('mods-remove', 'nav', 'controls', 'models', 'extras', 'seasons', 'season-selector', 'scanner', 'music', 'music-account', 'preflight', 'sessions', 'log-digest', 'mods-conflicts', 'settings-backup', 'play-options')
     foreach ($r in $requested) {
-        if ($valid -notcontains $r) { throw "Unknown scenario '$r'. Valid: all, mods-remove, nav, controls, models, extras, seasons, season-selector, scanner, music, music-account, preflight, sessions, log-digest, mods-conflicts, settings-backup" }
+        if ($valid -notcontains $r) { throw "Unknown scenario '$r'. Valid: all, mods-remove, nav, controls, models, extras, seasons, season-selector, scanner, music, music-account, preflight, sessions, log-digest, mods-conflicts, settings-backup, play-options" }
     }
 
     Write-Host "EXE   $Exe"
@@ -4110,6 +5061,7 @@ try {
             'log-digest'  { Invoke-LogDigest }
             'mods-conflicts' { Invoke-ModsConflicts }
             'settings-backup' { Invoke-SettingsBackup }
+            'play-options' { Invoke-PlayOptions }
         }
     }
 } catch {

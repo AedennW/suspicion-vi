@@ -17,6 +17,10 @@ public sealed class LauncherSettings
 
     public string GameDir { get; set; } = DefaultGameDir;
     public string Preset { get; set; } = PresetCatalog.DefaultId;
+    // "classic" runs Suspect Classic (SuspicionVI.exe); "native" runs the installed Suspect Native starter.
+    public string EngineMode { get; set; } = "classic";
+    // Fidelity30 keeps frame generation off by default; this single toggle enables 2x on either engine.
+    public bool FrameGenEnabled { get; set; }
     public bool SeedCache { get; set; } = true;
     public bool ModsEnabled { get; set; } = true;
     public bool UseCustomConfig { get; set; }
@@ -56,6 +60,12 @@ public sealed class LauncherSettings
         return v is "winter" or "spring" or "summer" or "autumn" ? v : "auto";
     }
 
+    public static string NormalizeEngineMode(string? value)
+    {
+        var v = (value ?? string.Empty).Trim().ToLowerInvariant();
+        return v == "native" ? "native" : "classic";
+    }
+
     public static LauncherSettings Load(LauncherPaths paths)
     {
         try
@@ -87,6 +97,7 @@ public sealed class LauncherSettings
             loaded.GameDir = DefaultGameDir;
         if (!PresetCatalog.Exists(loaded.Preset))
             loaded.Preset = PresetCatalog.DefaultId;
+        loaded.EngineMode = NormalizeEngineMode(loaded.EngineMode);
         if (string.IsNullOrWhiteSpace(loaded.Callsign))
             loaded.Callsign = "Player";
         if (loaded.Callsign.Length > 24)
