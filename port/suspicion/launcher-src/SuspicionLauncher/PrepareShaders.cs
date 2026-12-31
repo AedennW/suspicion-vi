@@ -112,17 +112,12 @@ public sealed partial class MainForm
             _view.Refresh();
     }
 
-    /// <summary>Design §4: classic-only shader preparation with seeding, stub seam and hidden precompile child.</summary>
+    /// <summary>Design §4: shader preparation for Classic and Native — runs the engine's precompile hidden into
+    /// each mode's cache dir so pipelines are warmed before the game starts.</summary>
     internal async Task PrepareShadersAsync()
     {
         if (PreparingShaders || Busy || IsRunning)
             return;
-        if (LauncherSettings.NormalizeEngineMode(Settings.EngineMode) == "native")
-        {
-            StatusText = "Prepare Shaders is Classic-only — Native prepares shaders automatically during Play.";
-            SafeRefresh();
-            return;
-        }
 
         PreparingShaders = true;
         StatusText = "Preparing shaders...";
@@ -154,12 +149,15 @@ public sealed partial class MainForm
         using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_prepareCts.Token, timeoutCts.Token);
         var ct = linkedCts.Token;
+        var isNative = LauncherSettings.NormalizeEngineMode(Settings.EngineMode) == "native";
+        var cacheDir = isNative ? Paths.NativeCacheDir : Paths.CacheDir;
         SafeRefresh();
 
         try
         {
             // Seed first when our cache is empty (same call as LaunchAsync); no failure if nothing to seed.
-            if (Settings.SeedCache && CacheSeeder.IsCacheEmpty(Paths.CacheDir))
+            // Native has no reference-cache seam to seed from yet, so Classic keeps the seeding path.
+            if (!isNative && Settings.SeedCache && CacheSeeder.IsCacheEmpty(cacheDir))
             {
                 PrepareShaderStage = ShaderPrepareStage.Seeding;
                 PrepareShaderProgress = -1;
@@ -244,8 +242,8 @@ public sealed partial class MainForm
             StatusText = "Preparing shaders — translating shaders...";
             SafeRefresh();
 
-            if (!Directory.Exists(Paths.CacheDir))
-                Directory.CreateDirectory(Paths.CacheDir);
+            if (!Directory.Exists(cacheDir))
+                Directory.CreateDirectory(cacheDir);
 
             var psi = new ProcessStartInfo
             {
@@ -260,7 +258,7 @@ public sealed partial class MainForm
             };
             psi.ArgumentList.Add("precompile");
             psi.ArgumentList.Add("--cache-dir");
-            psi.ArgumentList.Add(Paths.CacheDir);
+            psi.ArgumentList.Add(cacheDir);
             psi.ArgumentList.Add("--skip-missing-catalog");
             var settingsIni = Path.Combine(Paths.DataDir, "7952987A", "settings.ini");
             if (File.Exists(settingsIni))
@@ -272,6 +270,8 @@ public sealed partial class MainForm
             var toml = CustomActive ? EffectiveToml : CurrentPreset.Toml;
             var noMods = !Settings.ModsEnabled;
             var env = Engine.BuildClassicEnvironment(toml, noMods);
+            if (isNative)
+                env["SUSPECT_CACHE_DIR"] = cacheDir;
             psi.Environment.Clear();
             foreach (var (k, v) in env)
                 psi.Environment[k] = v;

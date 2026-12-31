@@ -156,7 +156,7 @@ public sealed class EngineLauncher
         WriteConfigText(toml, configPath);
 
         var doc = TomlView.Parse(toml);
-        var console = doc.Get("meta", "console") ?? "series-x";
+        var console = string.IsNullOrWhiteSpace(doc.Get("meta", "console")) ? "series-x" : doc.Get("meta", "console")!.Trim();
         var args = new List<string>
         {
             "run", gameExe, "--execute", "--console", console,
@@ -236,7 +236,8 @@ public sealed class EngineLauncher
         var gameExe = ResolveGameExe(gameDirFull);
         var gameExeDir = Path.GetDirectoryName(gameExe) ?? gameDirFull;
         var doc = TomlView.Parse(preset.Toml);
-        var console = doc.Get("meta", "console") ?? "series-x";
+        var consoleRaw = doc.Get("meta", "console");
+        var console = string.IsNullOrWhiteSpace(consoleRaw) ? "series-x" : consoleRaw!.Trim();
 
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
@@ -259,6 +260,13 @@ public sealed class EngineLauncher
         env["SUSPECT_NATIVE_CACHE_DIR"] = _paths.NativeCacheDir;
         env["SUSPECT_NATIVE_UPDATE_CHECK"] = "0";
         env["SUSPECT_NATIVE_PRELOAD_WINDOW"] = "0";
+        // Without these the starter stops at "Download DLSS? [Y/n]" and never launches the game.
+        var dlssDir = Path.Combine(layout.Root, "dlss");
+        if (Directory.Exists(dlssDir))
+            env["SUSPECT_NATIVE_DLSS_PATH"] = dlssDir;
+        var streamlineDir = Path.Combine(layout.Root, "streamline");
+        if (Directory.Exists(streamlineDir))
+            env["SUSPECT_NATIVE_STREAMLINE_DIR"] = streamlineDir;
         if (noMods)
             env["SUSPECT_NATIVE_NO_MODS"] = "1";
         else
@@ -277,6 +285,11 @@ public sealed class EngineLauncher
             note += "; frame gen 2x (experimental)";
         notes.Add(note);
 
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        var nativeLogPath = Path.Combine(_paths.LogsDir, $"{stamp}-native.log");
+        var nativeStdoutPath = Path.Combine(_paths.LogsDir, $"{stamp}-native.stdout.log");
+        var nativeFramesPath = nativeLogPath + ".frames.txt";
+
         return new LaunchPlan(
             preset.Id,
             preset.Name,
@@ -290,9 +303,9 @@ public sealed class EngineLauncher
             layout.Root,
             ["run", gameExe, "--console", console],
             env,
-            string.Empty,
-            string.Empty,
-            string.Empty,
+            nativeLogPath,
+            nativeStdoutPath,
+            nativeFramesPath,
             notes,
             "native",
             frameGen,
@@ -331,6 +344,9 @@ public sealed class EngineLauncher
 
         env["SUSPECT_CACHE_DIR"] = _paths.CacheDir;
         env["SUSPECT_DATA_DIR"] = _paths.DataDir;
+        // Smooth pacing on the 30 fps cap: EMA-smoothed dynamic interval so the
+        // Classic engine holds a steady 30 fps without stutter on heavy scenes.
+        env["SUSPECT_FRAME_PACING"] = "smooth";
         if (noMods)
         {
             env["SUSPECT_NO_MODS"] = "1";
@@ -652,15 +668,16 @@ public sealed class EngineLauncher
     private RunningGame StartNative(LaunchPlan plan, Action<string>? onOutput)
     {
         Directory.CreateDirectory(_paths.StateDir);
+        Directory.CreateDirectory(_paths.LogsDir);
         var psi = new ProcessStartInfo
         {
             FileName = plan.EngineExe,
             WorkingDirectory = plan.WorkingDirectory,
             UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardOutput = false,
-            RedirectStandardError = false,
-            RedirectStandardInput = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
         };
         foreach (var arg in plan.Arguments)
             psi.ArgumentList.Add(arg);
@@ -669,8 +686,38 @@ public sealed class EngineLauncher
             psi.Environment[k] = v;
 
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        var stderr = new FileStream(plan.LogPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+        var stdout = new FileStream(plan.StdoutPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+
         if (!process.Start())
+        {
+            stderr.Dispose();
+            stdout.Dispose();
             throw new InvalidOperationException($"Failed to start {plan.EngineExe}.");
+        }
+
+        // The starter asks "Download them now? [Y/n]" on stdin when DLSS files are absent and blocks on a
+        // console it does not have. Answer no once, then close the pipe so no prompt can ever hang the launch.
+        try
+        {
+            process.StandardInput.WriteLine("n");
+            process.StandardInput.Flush();
+            process.StandardInput.Close();
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+        }
+
+        var errTask = process.StandardError.BaseStream.CopyToAsync(stderr);
+        var outTask = process.StandardOutput.BaseStream.CopyToAsync(stdout);
+        process.Exited += (_, _) =>
+        {
+            _ = Task.WhenAll(errTask, outTask).ContinueWith(_ =>
+            {
+                try { stderr.Dispose(); } catch (ObjectDisposedException) { }
+                try { stdout.Dispose(); } catch (ObjectDisposedException) { }
+            }, TaskScheduler.Default);
+        };
 
         var session = new
         {
@@ -680,8 +727,8 @@ public sealed class EngineLauncher
             engine = plan.EngineExe,
             gameExe = plan.GameExe,
             config = plan.ConfigPath,
-            log = string.Empty,
-            frames = string.Empty,
+            log = plan.LogPath,
+            frames = plan.FramesPath,
             engineMode = "native",
         };
         File.WriteAllText(_paths.SessionFile, JsonSerializer.Serialize(session, new JsonSerializerOptions { WriteIndented = true }));

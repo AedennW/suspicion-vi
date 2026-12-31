@@ -60,6 +60,7 @@ public sealed partial class MainForm : Form
     private DateTime? _nativeRestartDeadline;
     private int _nativeLastExitCode;
     private bool _nativeStopRequested;
+    private CancellationTokenSource? _nativeFrameTap;
     private DateTime? _startedUtc;
     private DateTime? _benchmarkUntil;
     private bool _benchmarkFinishing;
@@ -904,6 +905,16 @@ public sealed partial class MainForm : Form
             _process = run.Process;
             _plan = plan;
             _nativeSession = plan.EngineMode == "native";
+            if (_nativeSession && !string.IsNullOrWhiteSpace(plan.NativeHome))
+            {
+                _nativeFrameTap?.Cancel();
+                _nativeFrameTap?.Dispose();
+                _nativeFrameTap = new CancellationTokenSource();
+                var tapToken = _nativeFrameTap.Token;
+                var tapHome = plan.NativeHome!;
+                var tapFrames = plan.FramesPath;
+                _ = Task.Run(() => NativeFrameTap.Run(tapHome, tapFrames, tapToken));
+            }
             _nativeRuntime = null;
             _nativeStarterExitUtc = null;
             _nativeStarterExitCode = 0;
@@ -1128,6 +1139,24 @@ public sealed partial class MainForm : Form
     /// </summary>
     private void PollNative(LaunchPlan plan, ref bool invalidate)
     {
+        if (!string.IsNullOrWhiteSpace(plan.FramesPath))
+        {
+            LiveFrames = FrameStats.TryRead(plan.FramesPath);
+            Detailed = FrameStats.TryReadDetailed(plan.FramesPath);
+        }
+        // The starter writes its progress to its own log under the Native home; the redirected streams are empty
+        // until the game program starts. Read the starter log so the launcher log panel is never blank.
+        var starterLog = NativeStarterLog(plan);
+        if (starterLog is not null)
+        {
+            if (!string.Equals(ActiveLogPath, starterLog, StringComparison.OrdinalIgnoreCase))
+            {
+                ActiveLogPath = starterLog;
+                _logOffset = 0;
+                _logCarry = string.Empty;
+            }
+            ReadLogAppend(starterLog);
+        }
         var starter = _process;
         var starterAlive = false;
         if (starter is not null)
@@ -1240,6 +1269,27 @@ public sealed partial class MainForm : Form
         }
     }
 
+    /// <summary>The starter writes `home\logs\suspect-native-play-<stamp>-<pid>.log`; pick the newest for our pid.</summary>
+    private string? NativeStarterLog(LaunchPlan plan)
+    {
+        if (string.IsNullOrWhiteSpace(plan.NativeHome) || _process is null)
+            return null;
+        var logs = Path.Combine(plan.NativeHome, "logs");
+        if (!Directory.Exists(logs))
+            return null;
+        var pid = _process.Id.ToString(CultureInfo.InvariantCulture);
+        try
+        {
+            return Directory.GetFiles(logs, $"suspect-native-play-*-{pid}.log")
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private static bool IsExited(Process p)
     {
         try { return p.HasExited; }
@@ -1299,11 +1349,14 @@ public sealed partial class MainForm : Form
         _plan = null;
         var wasBenchmark = BenchmarkActive;
         var wasNative = _nativeSession || plan?.EngineMode == "native";
-        if (plan is not null && plan.EngineMode != "native")
+        if (plan is not null && !string.IsNullOrWhiteSpace(plan.FramesPath))
         {
             Detailed = FrameStats.TryReadDetailed(plan.FramesPath) ?? Detailed;
             LiveFrames = FrameStats.TryRead(plan.FramesPath) ?? LiveFrames;
         }
+        _nativeFrameTap?.Cancel();
+        _nativeFrameTap?.Dispose();
+        _nativeFrameTap = null;
         if (proc is not null)
         {
             try { proc.Dispose(); } catch (InvalidOperationException) { }

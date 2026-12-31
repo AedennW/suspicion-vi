@@ -99,28 +99,27 @@ internal sealed partial class ShellView
         var py = panel.Y + 18;
         var det = _app.Detailed;
         var nativeLive = running && (nativeMode || _app.NativeSession);
-        var showLive = running && !nativeLive && det?.AvgFps is not null;
+        var showLive = running && det?.AvgFps is not null;
         var showLast = !running && _app.Settings.LastAvgFps is not null;
         var big = showLive ? det!.AvgFps!.Value : showLast ? _app.Settings.LastAvgFps!.Value : (double?)null;
         Typo.Tracked(g, running ? (nativeLive ? "NATIVE SESSION" : showLive ? "REAL FPS · LIVE" : "WAITING FOR FRAMES") : "LAST SESSION AVG", px, py, 9.2f, Brand.Text3, 1.2f);
         var bigText = big is { } b ? b.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : "--";
         Typo.Draw(g, bigText, px, py + 14, Typo.Font(58f, FontStyle.Bold, Typo.Display), big is null ? Brand.Muted : Brand.Text);
         var bw = Typo.Width(g, bigText, 58f, FontStyle.Bold, Typo.Display);
-        Typo.Draw(g, nativeLive ? string.Empty : "fps", px + bw + 8, py + 52, Typo.Font(13f), Brand.Text3);
+        Typo.Draw(g, "fps", px + bw + 8, py + 52, Typo.Font(13f), Brand.Text3);
         var liveLabel = running ? (nativeLive ? "NATIVE" : _app.BenchmarkActive ? "BENCHMARK" : "LIVE") : "IDLE";
         var liveColor = running ? (_app.BenchmarkActive && !nativeLive ? Brand.Amber : Brand.Green) : Brand.Text3;
         var lw = Ui.PillWidth(g, liveLabel, 9.2f, 9f, dot: true);
         Ui.Pill(g, panel.Right - 18 - lw, py + 2, liveLabel, liveColor, Brand.Alpha(liveColor, 0.12f), 9.2f, 9f, 22f, dot: true);
 
         var spark = new RectangleF(px, py + 104, panel.Width - 44, 76);
-        DrawSpark(g, spark, det?.BlockFps, _app.ValInt("display", "frame_rate", 30), running && !nativeLive,
-            nativeLive ? "Native engine has no frame-time file — live FPS is Classic-only." : null);
+        DrawSpark(g, spark, det?.BlockFps, _app.ValInt("display", "frame_rate", 30), running, null);
 
         var cap = _app.ValInt("display", "frame_rate", 30);
         var colW = (panel.Width - 44) / 3f;
         var sy = py + 196;
-        var frameMs = nativeLive ? "--" : showLive && det?.AvgFps is { } af && af > 0 ? (1000.0 / af).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " ms" : showLast && _app.Settings.LastAvgFps is { } lf && lf > 0 ? (1000.0 / lf).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " ms" : "--";
-        var low = nativeLive ? null : showLive ? det?.Low1PctFps : _app.Settings.LastLow1PctFps;
+        var frameMs = showLive && det?.AvgFps is { } af && af > 0 ? (1000.0 / af).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " ms" : showLast && _app.Settings.LastAvgFps is { } lf && lf > 0 ? (1000.0 / lf).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " ms" : "--";
+        var low = showLive ? det?.Low1PctFps : _app.Settings.LastLow1PctFps;
         Stat(g, new RectangleF(px, sy, colW - 6, 42), "FRAME", frameMs, Brand.Text, 15f);
         Stat(g, new RectangleF(px + colW, sy, colW - 6, 42), "1% LOW", low is { } l ? l.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : "--", Brand.Cyan, 15f);
         Stat(g, new RectangleF(px + colW * 2, sy, colW - 6, 42), running ? "SESSION" : "CAP", running ? Ui.FormatDuration(_app.Elapsed) : FormatCap(cap), Brand.Text, 15f);
@@ -194,7 +193,7 @@ internal sealed partial class ShellView
             DrawPrepareShadersProgress(g, prepRect, selAccent);
         else
             Button(g, "home:prepare-shaders", prepRect, "Prepare Shaders", "outline", null,
-                !nativeMode && !_app.Busy && !_app.IsRunning && !_app.PreparingShaders,
+                !_app.Busy && !_app.IsRunning && !_app.PreparingShaders,
                 () => _ = _app.PrepareShadersAsync(), 10.5f);
         var (caption, captionColor) = PrepareShadersCaption(nativeMode);
         Paragraph(g, caption, c.X + 22, c.Y + 294, 168, 8.6f, captionColor, 2, 1.5f);
@@ -273,7 +272,7 @@ internal sealed partial class ShellView
                 ShaderPrepareStage.Seeding => "Seeding shader cache… — click to cancel",
                 ShaderPrepareStage.Translating => "Translating shaders… — click to cancel",
                 ShaderPrepareStage.Compiling => FormattableString.Invariant($"Compiling pipelines {_app.PrepareShaderDone}/{_app.PrepareShaderTotal} — click to cancel"),
-                _ => nativeMode ? "Native prepares shaders automatically — Play shows progress." : "Warms the shader pipeline cache.",
+                _ => nativeMode ? "Warms Native shaders before Play." : "Warms the shader pipeline cache.",
             };
             return (progress, Brand.Text2);
         }
@@ -293,7 +292,7 @@ internal sealed partial class ShellView
                 return ("Prepare Shaders failed — see status bar.", Brand.Rose);
             default:
                 return nativeMode
-                    ? ("Native prepares shaders automatically — Play shows progress.", Brand.Text3)
+                    ? ("Warms Native shaders before Play.", Brand.Text3)
                     : ("Warms the shader pipeline cache.", Brand.Text3);
         }
     }
