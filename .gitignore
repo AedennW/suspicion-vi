@@ -1,0 +1,88 @@
+# ---------------------------------------------------------------------------
+# Build output and generated files
+# ---------------------------------------------------------------------------
+/src/**/bin/
+/src/**/obj/
+/tests/**/bin/
+/tests/**/obj/
+/port/bin/
+/port/suspicion/build/
+/port/suspicion/dist/
+/port/suspicion/engine-src/target/
+/port/suspicion/launcher-src/**/bin/
+/port/suspicion/launcher-src/**/obj/
+**/TestResults/
+*.user
+*.suo
+.vs/
+.idea/
+*.tmp
+~$*
+*.log
+*.out
+*.d
+
+# ---------------------------------------------------------------------------
+# Local workspace data (never publish)
+# ---------------------------------------------------------------------------
+artifacts/
+logs/
+backups/
+cache/
+temp/
+reports/
+benchmarks/*.json
+plugins/*.json
+config/*
+!config/samples/
+!config/samples/**
+!**/.gitkeep
+
+# ---------------------------------------------------------------------------
+# Upstream clone, reference checkouts and local reference art
+# ---------------------------------------------------------------------------
+references/
+/port/suspicion/brand/source-*
+
+# ---------------------------------------------------------------------------
+# Compiled binaries and archives
+# ---------------------------------------------------------------------------
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.lib
+*.exp
+*.obj
+*.o
+*.a
+*.rlib
+*.rmeta
+*.bc
+*.nupkg
+*.msi
+*.zip
+*.7z
+*.rar
+*.iso
+*.wasm
+
+# ---------------------------------------------------------------------------
+# NVIDIA DLSS / Streamline runtime redistributables (not ours to redistribute)
+# ---------------------------------------------------------------------------
+/port/suspicion/dlss/
+/port/suspicion/dlssnr/
+/port/suspicion/streamline/
+
+# ---------------------------------------------------------------------------
+# Secrets and credentials must never be committed
+# ---------------------------------------------------------------------------
+*.pfx
+*.pem
+*.key
+*.kdbx
+.env
+.env.*
+secrets.*
+id_rsa*
+id_ed25519*

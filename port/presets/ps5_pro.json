@@ -1,0 +1,138 @@
+{
+  "preset": "ps5_pro",
+  "engine_reported": "ps5_pro",
+  "captured": "2026-12-30T00:12:30",
+  "gpu": "NVIDIA GeForce RTX 5060",
+  "vram_mb": 7895,
+  "ram_mb": 15895,
+  "options": [
+    {
+      "id": "graphics.aim_vignette",
+      "value": "off"
+    },
+    {
+      "id": "graphics.aniso_16",
+      "value": "on"
+    },
+    {
+      "id": "graphics.directional_shadow_quality",
+      "value": "high"
+    },
+    {
+      "id": "graphics.dlss_preset",
+      "value": "default"
+    },
+    {
+      "id": "graphics.fg_backend",
+      "value": "auto"
+    },
+    {
+      "id": "graphics.fg_multiplier",
+      "value": "2x"
+    },
+    {
+      "id": "graphics.hair_tile_shadows",
+      "value": "on"
+    },
+    {
+      "id": "graphics.latency_mode",
+      "value": "reflex_boost"
+    },
+    {
+      "id": "graphics.local_shadow_quality",
+      "value": "medium"
+    },
+    {
+      "id": "graphics.low_memory",
+      "value": "auto"
+    },
+    {
+      "id": "graphics.motion_blur",
+      "value": "off"
+    },
+    {
+      "id": "graphics.motion_blur_scale",
+      "value": "0.25"
+    },
+    {
+      "id": "graphics.movies",
+      "value": "all"
+    },
+    {
+      "id": "graphics.rain_fix",
+      "value": "on"
+    },
+    {
+      "id": "graphics.ray_reconstruction",
+      "value": "on"
+    },
+    {
+      "id": "graphics.reflection_quality",
+      "value": "high"
+    },
+    {
+      "id": "graphics.rr_mode",
+      "value": "default"
+    },
+    {
+      "id": "graphics.rr_raw",
+      "value": "on"
+    },
+    {
+      "id": "graphics.rt_gi_ultra",
+      "value": "off"
+    },
+    {
+      "id": "graphics.rt_ultra",
+      "value": "crisp"
+    },
+    {
+      "id": "graphics.soft_shadows",
+      "value": "high"
+    },
+    {
+      "id": "graphics.stream_budget",
+      "value": "0"
+    },
+    {
+      "id": "graphics.upscaler",
+      "value": "dlss"
+    },
+    {
+      "id": "graphics.upscaler_mode",
+      "value": "balanced"
+    },
+    {
+      "id": "graphics.vignette",
+      "value": "off"
+    },
+    {
+      "id": "graphics.volumetrics_quality",
+      "value": "high"
+    },
+    {
+      "id": "graphics.vram_limit",
+      "value": "off"
+    },
+    {
+      "id": "graphics.water_disturber_order",
+      "value": "on"
+    },
+    {
+      "id": "graphics.water_quality",
+      "value": "high"
+    },
+    {
+      "id": "graphics.weather_fix",
+      "value": "on"
+    },
+    {
+      "id": "meta.console",
+      "value": "series-x"
+    },
+    {
+      "id": "meta.profile",
+      "value": "ps5_pro"
+    }
+  ]
+}

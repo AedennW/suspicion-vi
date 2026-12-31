@@ -1,0 +1,153 @@
+[meta]
+console = "series-x"
+profile = "best_picture"
+schema_version = 1
+
+[display]
+frame_rate = 30
+no_tearing = true
+
+[graphics]
+aim_vignette = false
+aniso_16 = true
+directional_shadow_quality = "medium"
+dlss_preset = "default"
+fg_backend = "off"
+fg_multiplier = "off"
+hair_tile_shadows = true
+latency_mode = "reflex_boost"
+local_shadow_quality = "medium"
+lod_scale = "0.75"
+low_memory = "auto"
+motion_blur = false
+motion_blur_scale = 0.25
+movies = "all"
+rain_fix = true
+ray_reconstruction = true
+reflection_quality = "high"
+rr_mode = "default"
+rr_rt_blend = "off"
+rt_gi_ultra = false
+rt_ultra = "crisp"
+soft_shadows = "medium"
+stream_budget = 0
+tree_tessellation = false
+ui_half = "default"
+upscaler = "dlss"
+upscaler_mode = "quality"
+view_distance = 1.0
+vignette = false
+vram_limit = "off"
+water_disturber_order = true
+weather_fix = true
+
+[controls]
+bindings_rev = 2
+invert_y = false
+keyboard_driving = true
+preset = "vodka"
+prompts = "keys"
+sensitivity = 1.0
+vehicle_auto_center = "1"
+wheel_invert = false
+
+[controls.bindings]
+aim_key = "Z"
+cancel = "BACKSPACE"
+confirm = "ENTER"
+cover = "Q"
+crouch = "SHIFT"
+dpad_down = "DOWN"
+dpad_left = "LEFT"
+dpad_right = "RIGHT"
+dpad_up = "UP, T"
+enter_vehicle = "F"
+flight_fire = "SPACE, NUM0"
+flight_gear = "G"
+flight_pitch_down = "W, NUM8"
+flight_pitch_up = "S, NUM5"
+flight_roll_left = "A, NUM4"
+flight_roll_right = "D, NUM6"
+flight_throttle_down = "NUMSUBTRACT"
+flight_throttle_up = "NUMADD"
+flight_yaw_left = "Q, NUM7"
+flight_yaw_right = "E, NUM9"
+focus = "CAPSLOCK"
+handbrake = "SPACE"
+headlights = "H"
+horn = "G"
+interact = "none"
+jump = "E"
+left_stick_drag = "MOUSE4"
+look_behind = "C"
+map = "none"
+menu = "ESC"
+move_down = "S"
+move_left = "A"
+move_right = "D"
+move_up = "W"
+partial_trigger = "ALT"
+pause = "P"
+radio_wheel = "Q"
+reload = "CTRL, BACKSPACE"
+right_stick_drag = "MOUSE5"
+right_stick_mouse = "none"
+shoot_key = "X"
+sprint = "SPACE"
+view = "V, M"
+walk = "G"
+weapon_wheel = "TAB"
+
+[addons]
+ultimate_edition = true
+vice_city_pack = true
+
+[raw_block]
+ambient_lighting_quality = "high"
+bvh_quality = "high"
+damage_models_enabled = true
+decal_quality = "high"
+decoration_resolution_shift = "0"
+deepsurface_quality = "high"
+directional_screen_space_shadow_quality = "2"
+fur_display_quality = "medium"
+global_illumination_quality = "high"
+grass_lod = "0.75"
+hair_gpu_memory_budget = "high"
+hair_simulation_quality = "high"
+imposter_quality = "medium"
+lighting_quality = "high"
+max_tex_upgrades_per_frame = "20"
+mirror_quality = "high"
+particle_lighting_quality = "medium"
+particle_quality = "high"
+ped_prop_max_texture_quality = "ultra"
+rt_directional_shadows = "low"
+rt_dynamic_shadows = true
+rt_local_shadows = "high"
+rt_lod_light_shadows = true
+shadow_alpha_shadow_quality = "high"
+shadow_alpha_tinted_shadows = true
+shadow_grass_shadows = "high"
+shadow_particle_shadows = true
+small_cull_threshold = "1"
+subsurface_scatter_quality = "high"
+tessellation = "high"
+texture_streaming_quality = "high"
+timecycle_quality = "high"
+tree_quality = "medium"
+vehicle_hd_count = "2"
+vehicle_lod_bias = "-1"
+vehicle_max_texture_quality = "ultra"
+volumetrics_lighting_quality = "high"
+volumetrics_raymarch_quality = "high"
+volumetrics_raymarch_resolution_unclamped = false
+vrs_enabled = false
+water_lighting_quality = "high"
+water_simulation_quality = "high"
+water_surface_wave_sim_quality = "high"
+water_tessellation_quality = "high"
+weapon_max_texture_quality = "high"
+
+[suspect]
+monitor = "compact"

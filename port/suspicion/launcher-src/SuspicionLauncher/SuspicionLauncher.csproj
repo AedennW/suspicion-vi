@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>Suspicion.Launcher</RootNamespace>
+    <AssemblyName>SuspicionLauncher</AssemblyName>
+    <Version>3.0.0</Version>
+    <AssemblyVersion>3.0.0.0</AssemblyVersion>
+    <FileVersion>3.0.0.0</FileVersion>
+    <Product>Suspicion VI Launcher</Product>
+    <AssemblyTitle>Suspicion VI Launcher</AssemblyTitle>
+    <Company>Suspicion VI</Company>
+    <ApplicationIcon>Assets\suspicion.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\..\src\Compat.Platform\Compat.Platform.csproj" />
+    <ProjectReference Include="..\..\..\..\src\Compat.Core\Compat.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Presets\fidelity30.toml" LogicalName="SuspicionLauncher.Presets.fidelity30.toml" />
+    <EmbeddedResource Include="Assets\suspicion.ico" LogicalName="SuspicionLauncher.app.ico" />
+    <EmbeddedResource Include="Assets\suspicion-mark-256.png" LogicalName="SuspicionLauncher.mark-256.png" />
+    <EmbeddedResource Include="Assets\Fonts\PixelifySans.ttf" LogicalName="SuspicionLauncher.fonts.PixelifySans.ttf" />
+    <EmbeddedResource Include="Assets\music.html" LogicalName="SuspicionLauncher.music.html" />
+    <EmbeddedResource Include="Assets\music.js" LogicalName="SuspicionLauncher.music.js" />
+  </ItemGroup>
+</Project>

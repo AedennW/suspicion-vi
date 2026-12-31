@@ -1,0 +1,110 @@
+{
+  "preset": "low_spec_8gb",
+  "engine_reported": "low_spec_8gb",
+  "captured": "2026-12-30T00:12:31",
+  "gpu": "NVIDIA GeForce RTX 5060",
+  "vram_mb": 7895,
+  "ram_mb": 15895,
+  "options": [
+    {
+      "id": "graphics.aim_vignette",
+      "value": "off"
+    },
+    {
+      "id": "graphics.aniso_16",
+      "value": "on"
+    },
+    {
+      "id": "graphics.dlss_preset",
+      "value": "default"
+    },
+    {
+      "id": "graphics.fg_backend",
+      "value": "auto"
+    },
+    {
+      "id": "graphics.fg_multiplier",
+      "value": "2x"
+    },
+    {
+      "id": "graphics.hair_tile_shadows",
+      "value": "on"
+    },
+    {
+      "id": "graphics.latency_mode",
+      "value": "reflex"
+    },
+    {
+      "id": "graphics.low_memory",
+      "value": "on"
+    },
+    {
+      "id": "graphics.motion_blur",
+      "value": "off"
+    },
+    {
+      "id": "graphics.motion_blur_scale",
+      "value": "0.25"
+    },
+    {
+      "id": "graphics.movies",
+      "value": "all"
+    },
+    {
+      "id": "graphics.rain_fix",
+      "value": "on"
+    },
+    {
+      "id": "graphics.ray_reconstruction",
+      "value": "off"
+    },
+    {
+      "id": "graphics.rr_mode",
+      "value": "default"
+    },
+    {
+      "id": "graphics.rt_gi_ultra",
+      "value": "off"
+    },
+    {
+      "id": "graphics.rt_ultra",
+      "value": "off"
+    },
+    {
+      "id": "graphics.stream_budget",
+      "value": "3600"
+    },
+    {
+      "id": "graphics.upscaler",
+      "value": "dlss"
+    },
+    {
+      "id": "graphics.upscaler_mode",
+      "value": "quality"
+    },
+    {
+      "id": "graphics.vignette",
+      "value": "off"
+    },
+    {
+      "id": "graphics.vram_limit",
+      "value": "85"
+    },
+    {
+      "id": "graphics.water_disturber_order",
+      "value": "on"
+    },
+    {
+      "id": "graphics.weather_fix",
+      "value": "on"
+    },
+    {
+      "id": "meta.console",
+      "value": "series-s"
+    },
+    {
+      "id": "meta.profile",
+      "value": "low_spec_8gb"
+    }
+  ]
+}
