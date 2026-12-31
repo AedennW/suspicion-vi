@@ -71,6 +71,16 @@ public static class PlatformTests
     public static void TargetMachine_MatchesDeclaredResearchHardware()
     {
         var hw = new WindowsSystemProbe(() => false).Collect();
+        // Declared research machine is Windows 11 on a Core Ultra 5 225F; other hosts (CI runners,
+        // developer PCs) cannot satisfy the hardware fingerprint and skip instead of failing.
+        var onResearchHost = hw.OsCaption.Contains("Windows 11", StringComparison.OrdinalIgnoreCase)
+            && hw.CpuName.Contains("Ultra 5 225F", StringComparison.OrdinalIgnoreCase);
+        if (!onResearchHost)
+        {
+            throw new SkipException(
+                $"host is '{hw.OsCaption}' / '{hw.CpuName}', not the declared Windows 11 + Core Ultra 5 225F research machine.");
+        }
+
         Assert.Contains("Windows 11", hw.OsCaption, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Ultra 5 225F", hw.CpuName, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(10, hw.PhysicalCores);

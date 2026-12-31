@@ -18,6 +18,12 @@ public sealed class AssertionException : Exception
     public AssertionException(string message) : base(message) { }
 }
 
+/// <summary>Thrown by a test when the current host cannot meaningfully run it (reported as SKIP, not a pass).</summary>
+public sealed class SkipException : Exception
+{
+    public SkipException(string message) : base(message) { }
+}
+
 /// <summary>Minimal assertion library so tests have no external package dependency.</summary>
 public static class Assert
 {
@@ -196,6 +202,7 @@ public static class Program
 
             var watch = Stopwatch.StartNew();
             string? error = null;
+            string? runtimeSkip = null;
             try
             {
                 method.Invoke(null, null);
@@ -203,15 +210,28 @@ public static class Program
             catch (TargetInvocationException tie)
             {
                 var inner = tie.InnerException ?? tie;
-                error = inner is AssertionException
-                    ? inner.Message
-                    : $"{inner.GetType().Name}: {inner.Message}\n{FirstStackLine(inner.StackTrace)}";
+                if (inner is SkipException skip)
+                {
+                    runtimeSkip = skip.Message;
+                }
+                else
+                {
+                    error = inner is AssertionException
+                        ? inner.Message
+                        : $"{inner.GetType().Name}: {inner.Message}\n{FirstStackLine(inner.StackTrace)}";
+                }
             }
             catch (Exception ex)
             {
                 error = $"{ex.GetType().Name}: {ex.Message}";
             }
             watch.Stop();
+            if (runtimeSkip is not null)
+            {
+                results.Add(new TestResult(name, false, true, Math.Round(watch.Elapsed.TotalMilliseconds, 2), runtimeSkip));
+                Console.WriteLine($"SKIP {name} — {runtimeSkip}");
+                continue;
+            }
             var passed = error is null;
             results.Add(new TestResult(name, passed, false, Math.Round(watch.Elapsed.TotalMilliseconds, 2), error));
             if (passed) Console.WriteLine($"PASS {name} ({watch.ElapsedMilliseconds} ms)");
