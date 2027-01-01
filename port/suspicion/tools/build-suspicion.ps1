@@ -69,6 +69,17 @@ if (-not $SkipLauncher) {
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
     Copy-Item (Join-Path $pub 'SuspicionLauncher.exe') (Join-Path $root 'SuspicionLauncher.exe') -Force
     Write-Output "launcher: $(Join-Path $root 'SuspicionLauncher.exe')"
+
+    # Native host (own launcher-side wrapper for Suspect Native): seeds the store cache from the warm home
+    # cache, tees logs, and turns Native's fps lines into the frames file the session panel reads.
+    $hostProj = Join-Path $root 'launcher-src\SuspicionNative\SuspicionNative.csproj'
+    $hostPub = Join-Path $root 'build\publish-native'
+    dotnet publish $hostProj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true `
+        -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
+        -p:DebugType=none -p:DebugSymbols=false -o $hostPub -nologo --verbosity minimal
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish native host failed ($LASTEXITCODE)" }
+    Copy-Item (Join-Path $hostPub 'SuspicionNative.exe') (Join-Path $root 'SuspicionNative.exe') -Force
+    Write-Output "native host: $(Join-Path $root 'SuspicionNative.exe')"
 }
 
 $versionDir = Join-Path $env:LOCALAPPDATA 'Suspect\versions\v3.1.0-local-61431c76'

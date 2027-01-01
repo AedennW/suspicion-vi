@@ -27,6 +27,7 @@ if ($OutDir -eq $rootFull -or -not $OutDir.StartsWith($distRoot + '\', [StringCo
 
 $topFiles = @(
     'SuspicionLauncher.exe',
+    'SuspicionNative.exe',
     'SuspicionVI.exe',
     'fidelity30.toml',
     'LICENSE',

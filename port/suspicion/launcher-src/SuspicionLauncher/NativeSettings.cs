@@ -126,6 +126,25 @@ public static class NativeSettings
     public static bool IsNvidiaRtxGpu(string? gpuName) =>
         IsNvidiaGpu(gpuName) && (gpuName ?? string.Empty).Contains("RTX", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>AMD adapter: Radeon or Ryzen (covers discrete and APU/iGPU).</summary>
+    public static bool IsAmdGpu(string? gpuName)
+    {
+        var name = gpuName ?? string.Empty;
+        return name.Contains("AMD", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Radeon", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Ryzen", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Intel adapter: Arc, UHD, Iris or any Intel-named adapter.</summary>
+    public static bool IsIntelGpu(string? gpuName)
+    {
+        var name = gpuName ?? string.Empty;
+        return name.Contains("Intel", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Arc ", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("UHD", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Iris", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Live GPU adapter name; unavailable hardware reports as empty so the writer takes the FSR path.</summary>
     public static string CurrentGpuName()
     {
@@ -161,13 +180,24 @@ public static class NativeSettings
     /// the standard options, [untested] the upstream At::Untested image keys (no vehicle_* key appears here).
     /// Installed INIs can hold stale 6x/native/off values, so every applicable key is written explicitly.
     /// </summary>
-    public static List<(string Section, string Key, string Value)> Fidelity30Options(bool frameGen, bool nvidia, bool rtx)
+    public static List<(string Section, string Key, string Value)> Fidelity30Options(bool frameGen, bool nvidia, bool rtx, bool amd, bool intel)
     {
+        // Vendor-specific upscaler selection: RTX gets DLSS, AMD gets FSR, Intel gets XeSS, others fall back to FSR.
+        var upscaler = rtx ? "dlss"
+            : amd ? "fsr"
+            : intel ? "xess"
+            : nvidia ? "fsr"
+            : "fsr";
+        var frameGenBackend = rtx ? "dlss"
+            : amd ? "fsr"
+            : intel ? "xess"
+            : "fsr";
+
         var list = new List<(string Section, string Key, string Value)>
         {
             ("picture", "frame_rate", "30"),
             ("picture", "frame_generation", frameGen ? "2x" : "off"),
-            ("picture", "upscaler", rtx ? "dlss" : "fsr"),
+            ("picture", "upscaler", upscaler),
             ("picture", "upscaler_mode", "quality"),
             ("picture", "ray_tracing", rtx ? "hardware" : "off"),
             ("picture", "motion_blur", "off"),
@@ -184,48 +214,54 @@ public static class NativeSettings
         // Frame generation is off by default; frame_generator only changes when the user enables 2x.
         // dlss_preset/rr_preset are omitted: Native expects k/j/m/l or d/e, Classic's "default" is invalid.
         if (frameGen)
-            list.Add(("picture", "frame_generator", rtx ? "dlss" : "fsr"));
+            list.Add(("picture", "frame_generator", frameGenBackend));
 
+        // Fidelity 30 load budget: hardware ray tracing and DLSS Quality stay on; the expensive secondary
+        // layers (RT secondary rays, GI, tessellation, volumetrics, water, hair, props textures, object
+        // detail) drop to low/medium so an 8 GB RTX card and 16 GB host hold an average 30 fps.
         list.AddRange(
         [
-            ("untested", "object_detail_distance", "0.75"),
-            ("untested", "reflection_quality", "high"),
-            ("untested", "mirror_quality", "high"),
-            ("untested", "directional_shadow_quality", "medium"),
-            ("untested", "local_shadow_quality", "medium"),
-            ("untested", "shadow_soft_shadows", "medium"),
-            ("untested", "bvh_quality", "high"),
-            ("untested", "global_illumination_quality", "high"),
-            ("untested", "rt_local_shadows", "high"),
+            ("untested", "object_detail_distance", "0.5"),
+            ("untested", "reflection_quality", "medium"),
+            ("untested", "mirror_quality", "low"),
+            ("untested", "directional_shadow_quality", "low"),
+            ("untested", "local_shadow_quality", "low"),
+            ("untested", "shadow_soft_shadows", "low"),
+            ("untested", "bvh_quality", "medium"),
+            ("untested", "global_illumination_quality", "low"),
+            ("untested", "rt_local_shadows", "low"),
             ("untested", "rt_directional_shadows", "low"),
-            ("untested", "rt_lod_light_shadows", "on"),
-            ("untested", "rt_dynamic_shadows", "on"),
-            ("untested", "directional_screen_space_shadow_quality", "2"),
-            ("untested", "shadow_alpha_shadow_quality", "high"),
-            ("untested", "shadow_alpha_tinted_shadows", "on"),
-            ("untested", "shadow_grass_shadows", "high"),
-            ("untested", "shadow_particle_shadows", "on"),
-            ("untested", "lighting_quality", "high"),
-            ("untested", "particle_quality", "high"),
-            ("untested", "tessellation", "high"),
-            ("untested", "subsurface_scatter_quality", "high"),
-            ("untested", "decal_quality", "high"),
-            ("untested", "hair_simulation_quality", "high"),
-            ("untested", "hair_gpu_memory_budget", "high"),
-            ("untested", "deepsurface_quality", "high"),
-            ("untested", "fur_display_quality", "medium"),
+            ("untested", "rt_lod_light_shadows", "off"),
+            ("untested", "rt_dynamic_shadows", "off"),
+            ("untested", "directional_screen_space_shadow_quality", "1"),
+            ("untested", "shadow_alpha_shadow_quality", "low"),
+            ("untested", "shadow_alpha_tinted_shadows", "off"),
+            ("untested", "shadow_grass_shadows", "low"),
+            ("untested", "shadow_particle_shadows", "off"),
+            ("untested", "lighting_quality", "medium"),
+            ("untested", "particle_quality", "low"),
+            ("untested", "tessellation", "low"),
+            ("untested", "subsurface_scatter_quality", "low"),
+            ("untested", "decal_quality", "low"),
+            ("untested", "hair_simulation_quality", "low"),
+            ("untested", "hair_gpu_memory_budget", "low"),
+            ("untested", "deepsurface_quality", "low"),
+            ("untested", "fur_display_quality", "low"),
             ("untested", "damage_models_enabled", "on"),
             ("untested", "decoration_texture_shift", "0"),
-            ("untested", "texture_upgrades_a_frame", "20"),
-            ("untested", "people_props_texture_limit", "ultra"),
-            ("untested", "weapon_texture_limit", "high"),
-            ("untested", "texture_streaming_quality", "high"),
-            ("untested", "volumetrics_lighting_quality", "high"),
+            ("untested", "texture_upgrades_a_frame", "10"),
+            ("untested", "people_props_texture_limit", "low"),
+            ("untested", "weapon_texture_limit", "medium"),
+            ("untested", "texture_streaming_quality", "medium"),
+            ("untested", "volumetrics_lighting_quality", "low"),
             ("untested", "volumetrics_raymarch_resolution_unclamped", "off"),
-            ("untested", "water_lighting_quality", "high"),
-            ("untested", "water_simulation_quality", "high"),
-            ("untested", "water_surface_wave_sim_quality", "high"),
-            ("untested", "timecycle_quality", "high"),
+            ("untested", "water_lighting_quality", "low"),
+            ("untested", "water_simulation_quality", "low"),
+            ("untested", "water_surface_wave_sim_quality", "low"),
+            ("untested", "timecycle_quality", "medium"),
+            ("untested", "tree_quality", "low"),
+            ("untested", "imposter_quality", "low"),
+            ("untested", "grass_lod", "0.5"),
         ]);
         return list;
     }
@@ -247,12 +283,14 @@ public static class NativeSettings
         var gpu = gpuName ?? CurrentGpuName();
         var nvidia = IsNvidiaGpu(gpu);
         var rtx = IsNvidiaRtxGpu(gpu);
-        return ApplyFidelity30(paths, layout, frameGen, nvidia, rtx);
+        var amd = IsAmdGpu(gpu);
+        var intel = IsIntelGpu(gpu);
+        return ApplyFidelity30(paths, layout, frameGen, nvidia, rtx, amd, intel);
     }
 
-    private static NativeApplyResult ApplyFidelity30(LauncherPaths paths, NativeLayout layout, bool frameGen, bool nvidia, bool rtx)
+    private static NativeApplyResult ApplyFidelity30(LauncherPaths paths, NativeLayout layout, bool frameGen, bool nvidia, bool rtx, bool amd, bool intel)
     {
-        var settingsOptions = Fidelity30Options(frameGen, nvidia, rtx);
+        var settingsOptions = Fidelity30Options(frameGen, nvidia, rtx, amd, intel);
         var menuOptions = MenuFidelity30Options();
 
         var profileName = Path.GetFileName(layout.ProfileDir);

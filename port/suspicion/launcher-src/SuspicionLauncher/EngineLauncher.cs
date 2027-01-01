@@ -81,7 +81,7 @@ public sealed record LaunchPlan(
     private static string Quote(string arg) => arg.Contains(' ') ? $"\"{arg}\"" : arg;
 }
 
-public sealed record RunningGame(int Pid, LaunchPlan Plan, Process Process);
+public sealed record RunningGame(int Pid, LaunchPlan Plan, Process Process, bool NativeHost = false, int? StarterPid = null);
 
 /// <summary>Spawns our engine exe (SuspicionVI.exe) with the mirrored launcher contract.</summary>
 public sealed class EngineLauncher
@@ -255,22 +255,38 @@ public sealed class EngineLauncher
                 continue;
             env[key] = (string?)entry.Value ?? string.Empty;
         }
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        var nativeLogPath = Path.Combine(_paths.LogsDir, $"{stamp}-native.log");
+        var nativeStdoutPath = Path.Combine(_paths.LogsDir, $"{stamp}-native.stdout.log");
+        var nativeFramesPath = nativeLogPath + ".frames.txt";
+
         env["SUSPECT_NATIVE_HOME"] = layout.HomeDir;
         env["SUSPECT_NATIVE_GAME_DIR"] = gameExeDir;
         env["SUSPECT_NATIVE_CACHE_DIR"] = _paths.NativeCacheDir;
         env["SUSPECT_NATIVE_UPDATE_CHECK"] = "0";
         env["SUSPECT_NATIVE_PRELOAD_WINDOW"] = "0";
         // Without these the starter stops at "Download DLSS? [Y/n]" and never launches the game.
-        var dlssDir = Path.Combine(layout.Root, "dlss");
-        if (Directory.Exists(dlssDir))
+        var dlssDir = NativeVendorDir(layout.Root, "dlss");
+        if (dlssDir is not null)
             env["SUSPECT_NATIVE_DLSS_PATH"] = dlssDir;
-        var streamlineDir = Path.Combine(layout.Root, "streamline");
-        if (Directory.Exists(streamlineDir))
+        var streamlineDir = NativeVendorDir(layout.Root, "streamline");
+        if (streamlineDir is not null)
             env["SUSPECT_NATIVE_STREAMLINE_DIR"] = streamlineDir;
         if (noMods)
             env["SUSPECT_NATIVE_NO_MODS"] = "1";
         else
             env["SUSPECT_NATIVE_MODS_DIR"] = _paths.ModsDir;
+
+        // Our host (SuspicionNative.exe) reads these to seed the store cache from the warm home cache,
+        // tee its log, and write the frames file the session panel reads.
+        env["SUSPICION_NATIVE_ROOT"] = layout.Root;
+        env["SUSPICION_NATIVE_LOG"] = nativeLogPath;
+        env["SUSPICION_NATIVE_FRAMES"] = nativeFramesPath;
+        env["SUSPICION_NATIVE_PIDFILE"] = nativeLogPath + ".pid";
+
+        // Fidelity 30 performance knobs Native reads at startup: one texture level down keeps the
+        // 8 GB card under its VRAM ceiling with hardware ray tracing on.
+        env["SUSPECT_NATIVE_TEXTURE_DETAIL"] = "1 level down";
 
         var gpu = NativeSettings.CurrentGpuName();
         var nvidia = NativeSettings.IsNvidiaGpu(gpu);
@@ -284,11 +300,6 @@ public sealed class EngineLauncher
         if (frameGen)
             note += "; frame gen 2x (experimental)";
         notes.Add(note);
-
-        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-        var nativeLogPath = Path.Combine(_paths.LogsDir, $"{stamp}-native.log");
-        var nativeStdoutPath = Path.Combine(_paths.LogsDir, $"{stamp}-native.stdout.log");
-        var nativeFramesPath = nativeLogPath + ".frames.txt";
 
         return new LaunchPlan(
             preset.Id,
@@ -313,6 +324,23 @@ public sealed class EngineLauncher
             layout.ProfileDir,
             layout.SettingsIni,
             layout.MenuStyleIni);
+    }
+
+    /// <summary>Vendor guard folder: the complete nvidia\dlss + nvidia\streamline sets win over the older root folders.</summary>
+    private static string? NativeVendorDir(string root, string name)
+    {
+        var preferred = Path.Combine(root, "nvidia", name);
+        if (Directory.Exists(preferred) && Directory.EnumerateFiles(preferred, "*.dll").Any())
+            return preferred;
+        var legacy = Path.Combine(root, name);
+        return Directory.Exists(legacy) && Directory.EnumerateFiles(legacy, "*.dll").Any() ? legacy : null;
+    }
+
+    /// <summary>Our Native host beside the launcher, when published. Null keeps the raw starter path.</summary>
+    public static string? NativeHostPath()
+    {
+        var host = Path.Combine(AppContext.BaseDirectory, "SuspicionNative.exe");
+        return File.Exists(host) ? host : null;
     }
 
     public static void WriteConfig(PresetInfo preset, string configPath, bool frameGen = false) =>
@@ -569,6 +597,40 @@ public sealed class EngineLauncher
 
         try
         {
+            if (run.NativeHost)
+            {
+                var pidPath = run.Plan.Env.TryGetValue("SUSPICION_NATIVE_PIDFILE", out var pp) ? pp : null;
+                var hostStarted = false;
+                while (true)
+                {
+                    if (ct.IsCancellationRequested || stopRequested?.Invoke() == true)
+                    {
+                        StopNative(run.Plan, run.Process);
+                        return new NativeWaitResult(0, hostStarted, true, null);
+                    }
+                    var (_, runtimePid) = ReadNativePidFile(pidPath);
+                    if (!hostStarted && runtimePid > 0)
+                    {
+                        hostStarted = true;
+                        onGameAttached?.Invoke(runtimePid);
+                    }
+                    var (hExited, hCode) = Probe(run.Process);
+                    if (hExited)
+                    {
+                        var message = hostStarted ? null
+                            : hCode == 0 ? "Native host exited without starting the game."
+                                         : $"Native host exited without starting the game (exit code {hCode}).";
+                        return new NativeWaitResult(hCode, hostStarted, false, message);
+                    }
+                    try { await Task.Delay(pollMs, ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException)
+                    {
+                        StopNative(run.Plan, run.Process);
+                        return new NativeWaitResult(0, hostStarted, true, null);
+                    }
+                }
+            }
+
             while (true)
             {
                 if (ct.IsCancellationRequested || stopRequested?.Invoke() == true)
@@ -649,11 +711,56 @@ public sealed class EngineLauncher
         }
     }
 
+    /// <summary>Reads the host pid file (`starter=N`, `runtime=N`; 0 = none). Missing or partial file returns (0, 0).</summary>
+    public static (int StarterPid, int RuntimePid) ReadNativePidFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return (0, 0);
+        int starter = 0, runtime = 0;
+        try
+        {
+            if (!File.Exists(path))
+                return (0, 0);
+            foreach (var raw in File.ReadAllLines(path!))
+            {
+                var line = raw.Trim();
+                var eq = line.IndexOf('=');
+                if (eq <= 0 || !int.TryParse(line[(eq + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid))
+                    continue;
+                if (line.StartsWith("starter=", StringComparison.OrdinalIgnoreCase))
+                    starter = pid;
+                else if (line.StartsWith("runtime=", StringComparison.OrdinalIgnoreCase))
+                    runtime = pid;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+        }
+        return (starter, runtime);
+    }
+
     /// <summary>Stops a Native session: starter tree while alive, plus the generated runtime tree (never by title).</summary>
     public static void StopNative(LaunchPlan plan, Process? starter = null)
     {
+        // Read the host pid file before killing anything: the host records both the starter and the
+        // generated runtime, and a force-killed host leaves the runtime detached (its parent was the starter).
+        var pidPath = plan.Env.TryGetValue("SUSPICION_NATIVE_PIDFILE", out var pp) ? pp : null;
+        var (fileStarter, fileRuntime) = ReadNativePidFile(pidPath);
         if (starter is not null)
             Stop(starter);
+        foreach (var pid in new[] { fileRuntime, fileStarter })
+        {
+            if (pid <= 0 || (starter is not null && pid == starter.Id))
+                continue;
+            try
+            {
+                using var proc = Process.GetProcessById(pid);
+                Stop(proc);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+            }
+        }
         for (var i = 0; i < 10; i++)
         {
             using var runtime = FindNativeRuntime(plan, starter?.Id);
@@ -669,14 +776,25 @@ public sealed class EngineLauncher
     {
         Directory.CreateDirectory(_paths.StateDir);
         Directory.CreateDirectory(_paths.LogsDir);
+
+        // Prefer our host beside the launcher: it seeds the store cache from Native's warm home cache,
+        // tees the logs and writes the frames file. Without it, the raw starter is launched as before.
+        var host = NativeHostPath();
+        var useHost = host is not null;
+        var pidPath = plan.Env.TryGetValue("SUSPICION_NATIVE_PIDFILE", out var pp) ? pp : null;
+        if (useHost && !string.IsNullOrWhiteSpace(pidPath))
+        {
+            try { File.Delete(pidPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+
         var psi = new ProcessStartInfo
         {
-            FileName = plan.EngineExe,
+            FileName = useHost ? host! : plan.EngineExe,
             WorkingDirectory = plan.WorkingDirectory,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
-            RedirectStandardError = true,
+            RedirectStandardError = !useHost,
             RedirectStandardInput = true,
         };
         foreach (var arg in plan.Arguments)
@@ -686,14 +804,15 @@ public sealed class EngineLauncher
             psi.Environment[k] = v;
 
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        var stderr = new FileStream(plan.LogPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+        // Host mode: host alone owns plan.LogPath; its own stdout goes to plan.StdoutPath.
+        var stderr = useHost ? null : new FileStream(plan.LogPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
         var stdout = new FileStream(plan.StdoutPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
 
         if (!process.Start())
         {
-            stderr.Dispose();
+            stderr?.Dispose();
             stdout.Dispose();
-            throw new InvalidOperationException($"Failed to start {plan.EngineExe}.");
+            throw new InvalidOperationException($"Failed to start {(useHost ? host! : plan.EngineExe)}.");
         }
 
         // The starter asks "Download them now? [Y/n]" on stdin when DLSS files are absent and blocks on a
@@ -708,20 +827,41 @@ public sealed class EngineLauncher
         {
         }
 
-        var errTask = process.StandardError.BaseStream.CopyToAsync(stderr);
-        var outTask = process.StandardOutput.BaseStream.CopyToAsync(stdout);
+        Task outTask = process.StandardOutput.BaseStream.CopyToAsync(stdout);
+        Task? errTask = stderr is null ? null : process.StandardError.BaseStream.CopyToAsync(stderr);
         process.Exited += (_, _) =>
         {
-            _ = Task.WhenAll(errTask, outTask).ContinueWith(_ =>
+            Task.WhenAll(errTask is null ? new[] { outTask } : new[] { errTask, outTask }).ContinueWith(_ =>
             {
-                try { stderr.Dispose(); } catch (ObjectDisposedException) { }
+                try { stderr?.Dispose(); } catch (ObjectDisposedException) { }
                 try { stdout.Dispose(); } catch (ObjectDisposedException) { }
             }, TaskScheduler.Default);
         };
 
+        // Host writes the starter pid into the pid file right after spawning it; keep the recorded
+        // session pid equal to the starter like the raw-starter path (the harness checks it).
+        var starterPid = 0;
+        if (useHost)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 2500)
+            {
+                var (s, _) = ReadNativePidFile(pidPath);
+                if (s > 0)
+                {
+                    starterPid = s;
+                    break;
+                }
+                if (process.HasExited)
+                    break;
+                Thread.Sleep(40);
+            }
+        }
+        var sessionPid = starterPid > 0 ? starterPid : process.Id;
+
         var session = new
         {
-            pid = process.Id,
+            pid = sessionPid,
             startedUtc = DateTimeOffset.UtcNow.ToString("O"),
             preset = plan.PresetId,
             engine = plan.EngineExe,
@@ -732,8 +872,10 @@ public sealed class EngineLauncher
             engineMode = "native",
         };
         File.WriteAllText(_paths.SessionFile, JsonSerializer.Serialize(session, new JsonSerializerOptions { WriteIndented = true }));
-        onOutput?.Invoke($"Started {Path.GetFileName(plan.EngineExe)} pid {process.Id}");
-        return new RunningGame(process.Id, plan, process);
+        onOutput?.Invoke(useHost
+            ? $"Started {Path.GetFileName(host!)} pid {process.Id} (starter {starterPid})"
+            : $"Started {Path.GetFileName(plan.EngineExe)} pid {process.Id}");
+        return new RunningGame(sessionPid, plan, process, useHost, starterPid > 0 ? starterPid : null);
     }
 
     /// <summary>Asks the game window to close (WM_CLOSE), then kills the engine tree if it does not exit in time.</summary>

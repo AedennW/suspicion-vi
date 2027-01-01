@@ -54,6 +54,7 @@ public sealed partial class MainForm : Form
     private Process? _process;
     private LaunchPlan? _plan;
     private bool _nativeSession;
+private bool _nativeHost;
     private Process? _nativeRuntime;
     private DateTime? _nativeStarterExitUtc;
     private int _nativeStarterExitCode;
@@ -905,7 +906,8 @@ public sealed partial class MainForm : Form
             _process = run.Process;
             _plan = plan;
             _nativeSession = plan.EngineMode == "native";
-            if (_nativeSession && !string.IsNullOrWhiteSpace(plan.NativeHome))
+            _nativeHost = run.NativeHost;
+            if (_nativeSession && !run.NativeHost && !string.IsNullOrWhiteSpace(plan.NativeHome))
             {
                 _nativeFrameTap?.Cancel();
                 _nativeFrameTap?.Dispose();
@@ -1144,6 +1146,57 @@ public sealed partial class MainForm : Form
             LiveFrames = FrameStats.TryRead(plan.FramesPath);
             Detailed = FrameStats.TryReadDetailed(plan.FramesPath);
         }
+        if (_nativeHost)
+        {
+            // Our host owns plan.LogPath (starter output + game native log) and plan.FramesPath; it stays
+            // alive until the generated runtime exits, so the host process itself is the session.
+            if (!string.IsNullOrWhiteSpace(plan.LogPath))
+            {
+                if (!string.Equals(ActiveLogPath, plan.LogPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    ActiveLogPath = plan.LogPath;
+                    _logOffset = 0;
+                    _logCarry = string.Empty;
+                }
+                ReadLogAppend(plan.LogPath);
+            }
+            var host = _process;
+            var hostAlive = false;
+            var hostCode = -1;
+            if (host is not null)
+            {
+                try
+                {
+                    hostAlive = !host.HasExited;
+                    if (!hostAlive)
+                        hostCode = host.ExitCode;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+                {
+                    hostAlive = false;
+                }
+            }
+            if (_nativeStopRequested)
+            {
+                if (hostAlive && host is not null)
+                    EngineLauncher.Stop(host);
+                if (!hostAlive)
+                {
+                    FinishSession(0);
+                    invalidate = true;
+                }
+                return;
+            }
+            if (!hostAlive)
+            {
+                FinishSession(hostCode);
+                invalidate = true;
+                return;
+            }
+            StatusText = $"Running Native · {Ui.FormatDuration(Elapsed)} · Fidelity 30" + (Settings.FrameGenEnabled ? " · frame gen 2x" : string.Empty);
+            invalidate = true;
+            return;
+        }
         // The starter writes its progress to its own log under the Native home; the redirected streams are empty
         // until the game program starts. Read the starter log so the launcher log panel is never blank.
         var starterLog = NativeStarterLog(plan);
@@ -1367,6 +1420,7 @@ public sealed partial class MainForm : Form
             _nativeRuntime = null;
         }
         _nativeSession = false;
+        _nativeHost = false;
         _nativeStarterExitUtc = null;
         _nativeRestartDeadline = null;
         _nativeStopRequested = false;
