@@ -282,10 +282,10 @@ internal sealed partial class ShellView
 
         var releases = new (string Tag, string Title, string Date, Color Accent, string Body)[]
         {
-            ("LAUNCHER 3.0.0", "Suspicion VI launcher - glass redesign", "This release", Brand.Cyan,
-                "New midnight-glass interface drawn on one surface: 21 pages behind seven sidebar groups covering launch, graphics, display, NVIDIA, performance, boost, benchmark, mods, saves, achievements, storage, versions, diagnostics, this PC, news, community, settings, controls, overlay, options and presets. Every editable value maps to a setting the engine's registry accepts, and edits are written to a separate custom.toml so the Fidelity 30 preset stays pristine. Adds a live frame-time panel, a 30/60/120 s uncapped benchmark capture, hardware probe, shader-heap helper and a real TOML editor with validation."),
-            ("ENGINE 3.1.0", "Rebranded engine fork - Suspicion VI", "This release", Brand.Lavender,
-                "Engine fork of the 3.1.0 reference build with the complete identity pass: the S mark returns to the launcher and engine executables and the in-game window; the palette moves to midnight glass across the in-game UI and overlay; window title, Discord presence, credits and ten locales now read Suspicion VI."),
+            ($"LAUNCHER {Brand.Version}", $"Suspicion VI {Brand.Version} - one-download release", "This release", Brand.Cyan,
+                "Midnight-glass launcher on one canvas: 21 pages behind seven sidebar groups covering launch, graphics, display, NVIDIA, performance, boost, benchmark, mods, saves, achievements, storage, versions, diagnostics, this PC, news, community, settings, controls, overlay, options and presets. Fresh stores default to Native; Play Options switches Native / Classic with Fidelity 30 on both engines, Prepare Shaders warms the Classic pipeline cache, and the release zip bundles the Native runtime and NVIDIA / AMD / Intel vendor DLLs."),
+            ($"ENGINE {Brand.Version}", "Native + Classic - Suspicion VI", "This release", Brand.Lavender,
+                "Own SuspicionNative host with cache seed, log tee and live frames, plus the rebranded engine fork: S mark on the executables and in-game window, midnight-glass palette across the in-game UI and overlay, window title, Discord presence, credits and ten locales now read Suspicion VI. Fidelity 30 holds the 30 fps cap with DLSS Quality + Ray Reconstruction."),
             ("FIDELITY 30", "Grey-hair fix and 30 fps stability", "Verified baseline", Brand.Green,
                 "Hair colour tables are read at the copy the title records, so hair keeps its colour at the 30 fps cap. Frame generation is off and every frame is rendered for real. The 300 s baseline run held the 30 fps cap with DLSS Quality reconstructing 1920x1080 from 1280x720 and Ray Reconstruction on."),
         };
@@ -530,7 +530,7 @@ internal sealed partial class ShellView
         Typo.Tracked(g, Brand.Name, ai.X + 54, ai.Y + 4, 15f, Brand.Text, 1.8f);
         Typo.Draw(g, Brand.Edition, ai.X + 54 + Typo.TrackedWidth(g, Brand.Name, 15f, 1.8f) + 10, ai.Y + 2, Typo.Font(15f, FontStyle.Bold), Brand.Cyan);
         Typo.Draw(g, Brand.Slogan, ai.X + 54, ai.Y + 26, Typo.Font(11f, FontStyle.Italic), Brand.Alpha(Brand.Cyan, 0.9f));
-        Typo.Draw(g, $"Launcher {Brand.Version}  ·  Engine {EngineLauncher.EngineExeName} 3.1.0", ai.X, ai.Y + 52, Typo.Font(10.6f), Brand.Text2);
+        Typo.Draw(g, $"Launcher {Brand.Version}  ·  Engine {EngineLauncher.EngineExeName} {Brand.Version}", ai.X, ai.Y + 52, Typo.Font(10.6f), Brand.Text2);
         Paragraph(g, "Independent compatibility research framework. Own launcher and own engine fork; the game install is only read. Not affiliated with the original engine authors.",
             ai.X, ai.Y + 70, ai.Width, 10.1f, Brand.Text3, 2, 2.5f);
     }

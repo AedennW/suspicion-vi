@@ -8,7 +8,7 @@ namespace Suspicion.Launcher;
 /// <summary>Command-line mode for automation and diagnostics; no arguments opens the GUI.</summary>
 public static class Cli
 {
-    public const string Version = "3.0.0";
+    public const string Version = Brand.Version;
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

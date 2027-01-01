@@ -42,7 +42,7 @@ repository; see `README.md` for build steps and local runtime staging. Release z
 ## SuspicionLauncher.exe — launcher (own code)
 
 - Original C# application (`launcher-src\SuspicionLauncher`, namespace `Suspicion.Launcher`, assembly
-  `SuspicionLauncher`, version 3.0.0, WinForms + WPF `MediaPlayer`), MIT-licensed original code of this repository.
+  `SuspicionLauncher`, version 3.1.0, WinForms + WPF `MediaPlayer`), MIT-licensed original code of this repository.
   It does not wrap, invoke, or depend on `Suspect-Launcher.exe`. Its UI, midnight-glass theme, S-mark icon and
   brand copy are original work (`Brand.cs`, `ShellView.cs`, `UiKit.cs`, `MusicBox.cs`, `ModsUi.cs`, assets generated
   by `tools\make-brand-assets.ps1`).

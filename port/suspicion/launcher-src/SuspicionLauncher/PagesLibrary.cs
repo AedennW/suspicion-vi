@@ -962,7 +962,7 @@ internal sealed partial class ShellView
         var comps = new (string Role, string Name, string Desc, string Path, Color Accent)[]
         {
             ("LAUNCHER", Brand.Name + " " + Brand.Edition + " · v" + Brand.Version, "Own WinForms launcher - original layout, 21 pages", launcherExe, Brand.Cyan),
-            ("ENGINE", EngineLauncher.EngineExeName + " · 3.1.0", "Suspicion VI engine fork - runs the game with the active TOML", engineExe, Brand.Lavender),
+            ("ENGINE", EngineLauncher.EngineExeName + " · " + Brand.Version, "Suspicion VI engine fork - runs the game with the active TOML", engineExe, Brand.Lavender),
             ("GAME", EngineLauncher.GameExeName, "Read-only game executable passed to the engine as its run target", gameExe, Brand.Green),
         };
         var y = ci.Y + 32;
@@ -1121,7 +1121,7 @@ internal sealed partial class ShellView
         var credits = new (string Role, string Text, Color Accent)[]
         {
             ("LAUNCHER", "Suspicion VI launcher - midnight-glass WinForms shell, 21 pages, own store under %LOCALAPPDATA%\\SuspicionVI.", Brand.Cyan),
-            ("ENGINE FORK", "Suspicion VI 3.1.0 - fork of the reference engine with the Suspicion identity, overlay theme and graphics fixes.", Brand.Lavender),
+            ("ENGINE FORK", "Suspicion VI " + Brand.Version + " - fork of the reference engine with the Suspicion identity, overlay theme and graphics fixes.", Brand.Lavender),
             ("GRAPHICS", "NVIDIA DLSS, Ray Reconstruction and Reflex runtime components remain the property of their authors; see NOTICE.md.", Brand.Green),
         };
         var cy = ci.Y + 34;

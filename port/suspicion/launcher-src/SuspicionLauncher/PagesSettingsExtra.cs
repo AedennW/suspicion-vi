@@ -200,7 +200,7 @@ internal sealed partial class ShellView
         RowSegmented(g, new RectangleF(li.X, y, li.Width, rowH), "Language", "Default follows the system locale", langA, firstRow, "seg:ui.language.a",
             v => _app.EditSetting("ui", "language", CustomToml.Str(v)));
         y += rowH;
-        RowSegmented(g, new RectangleF(li.X, y, li.Width, rowH), "", "The 3.1.0 fork carries the rebrand in ten locales", langB, langB.Contains(langCurrent) ? langCurrent : string.Empty, "seg:ui.language.b",
+        RowSegmented(g, new RectangleF(li.X, y, li.Width, rowH), "", "The Suspicion VI fork carries the rebrand in ten locales", langB, langB.Contains(langCurrent) ? langCurrent : string.Empty, "seg:ui.language.b",
             v => _app.EditSetting("ui", "language", CustomToml.Str(v)));
         y += rowH + 2;
         if (li.Bottom - y > 16)

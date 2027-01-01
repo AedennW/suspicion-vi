@@ -1,133 +1,156 @@
-# CompatLab VI + Suspicion VI (Suspect port)
+<p align="center">
+  <img src="port/suspicion/docs/media/banner.png" alt="Suspicion VI — Built to run like it should." width="100%">
+</p>
 
-Independent GTA VI compatibility research framework (**CompatLab VI 0.1.0**, C# / .NET 10) and **Suspicion VI** —
-its own C# WinForms launcher plus a branded fork of the GPL-3.0-or-later **Suspect** engine
-(`DKSus17/Suspect`, upstream commit `25ca103d50972ad54d207c3a1b63c377ba34d807`) that runs against your own game files
-(default `C:\Games\GTA6`, treated as read-only).
+<p align="center">
+  <a href="releases/latest"><img src="https://img.shields.io/badge/release-v3.1.0-3FE7FF?style=for-the-badge&labelColor=0F1624" alt="Release v3.1.0"></a>
+  <a href="releases/latest"><img src="https://img.shields.io/badge/download-SuspicionVI--3.1.0--win--x64.zip-6E8BFF?style=for-the-badge&labelColor=0F1624" alt="Download the release zip"></a>
+  <img src="https://img.shields.io/badge/engine-Native%20%2B%20Classic-B28CFF?style=for-the-badge&labelColor=0F1624" alt="Native + Classic">
+  <img src="https://img.shields.io/badge/target-30%20fps%20%C2%B7%20frame%20gen%20off-4CF0AE?style=for-the-badge&labelColor=0F1624" alt="Fidelity 30">
+  <img src="https://img.shields.io/badge/platform-Windows%2011%20x64-FFC96E?style=for-the-badge&labelColor=0F1624" alt="Windows 11 x64">
+  <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-FF6E90?style=for-the-badge&labelColor=0F1624" alt="GPL-3.0-or-later">
+</p>
 
-This repository contains source code, documentation and original brand assets only. It does **not** contain game
-files, game archives, leaked builds, DRM/anti-cheat circumvention, NVIDIA runtime DLLs, compiled binaries, personal
-data or local logs. The engine only runs against a game installation you already own.
+<h1 align="center">SUSPICION VI</h1>
+<p align="center"><i>Built to run like it should.</i></p>
+
+**Suspicion VI 3.1.0** is a one-download GTA VI PC port for Windows 11 x64: its own midnight-glass launcher, its
+own Native host, and its own branded engine build. Download one zip, extract it, double-click the launcher, press
+**PLAY**. No installer, no separate runtime hunt, no frame generation required for the 30 fps target.
+
+Fidelity 30 keeps the good graphics — **DLSS Quality + Ray Reconstruction + high/ultra title settings with medium
+shadows, trees and LOD** — locks the cap at **30 fps** and leaves **frame generation off**. Want fewer polygons on
+cars and foliage? The Models page has sliders for that too.
+
+> **No game files are shipped or included.** The launcher and engines run against your own GTA VI PC installation
+> (default `C:\Games\GTA6`, strictly read-only). The release zip contains our launcher, our engines and the runtime
+> DLLs they need — nothing from the game.
 
 ---
 
-## 1. What is in this repository
+## Download & run in 60 seconds
+
+**Grab the latest release:** [**SuspicionVI-3.1.0-win-x64.zip**](releases/latest)
+(`1,024,241,074` bytes · SHA-256 `3aa1df0ba0fdca2e03e004a2d5206acd058c7a4f0ab5d81b4b63dda0c63f8dd4`)
+
+1. **Download** the zip and **extract** it (for example `D:\SuspicionVI\`). One top-level `SuspicionVI\` folder
+   comes out — 65 files, ~1.54 GB, everything included.
+2. **Double-click `SuspicionLauncher.exe`.** No installer. Unsigned build → SmartScreen: **More info → Run anyway**.
+3. **Point it at your game** if it is not at `C:\Games\GTA6` (Home shows `Preflight: ready` when the game exe is found).
+4. **Pick Native or Classic** under **Play Options** on Home. Native is the default for a fresh store (NVIDIA / AMD /
+   Intel); Classic is our `SuspicionVI.exe` fork (NVIDIA only). Optional on Classic: **Prepare Shaders** warms the
+   pipeline cache first.
+5. **Press PLAY.** First Native launch takes a little longer while it builds its render cache; after that it is
+   straight in.
+
+**What you need:** Windows 11 x64 · your own GTA VI PC game files · the zip. That is the whole list — no .NET
+runtime, no Visual C++ redistributable, no Streamline / DLSS / FSR / XeSS SDKs to install.
+
+Full walkthrough, troubleshooting table, CLI, store layout and every setting: **[port/suspicion/README.md](port/suspicion/README.md)**.
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="port/suspicion/docs/media/shot-home.png" alt="Suspicion VI launcher — Play page" width="820">
+</p>
+
+| Native Play Options (fresh-store default) | Models — polygon detail sliders |
+|---|---|
+| ![Native selected](port/suspicion/docs/media/shot-native.png) | ![Models page](port/suspicion/docs/media/shot-models.png) |
+| **Prepare Shaders** — warm the Classic pipeline cache | **Mods** — drag-and-drop install, toggles, backups |
+| ![Prepare Shaders](port/suspicion/docs/media/shot-prepare-shaders.png) | ![Mods page](port/suspicion/docs/media/shot-mods.png) |
+
+---
+
+## Why Suspicion VI
+
+| | |
+|---|---|
+| **One zip, zero setup** | Launcher, Native host, Classic engine, NVIDIA Classic runtimes and the full 43-file Native payload (NVIDIA + AMD + Intel vendor sets, licences) all ride in the release zip. |
+| **Native by default** | Fresh stores start on Native — works on NVIDIA, AMD and Intel cards. Classic (RTX 20+ DLSS Ray Reconstruction path) is one click away. |
+| **Fidelity 30** | 30 fps cap, frame generation **off**, DLSS Quality + Ray Reconstruction on RTX, medium shadows/trees/imposters/fur, LOD 0.75, view distance 1.0. Good picture without chasing 60. |
+| **Native host** | Own `SuspicionNative.exe` seeds the cache, tees logs, tracks the runtime and turns Native's fps lines into the launcher's live frame readout. |
+| **22-page midnight-glass launcher** | Frameless custom-drawn UI — Play, Graphics, Display, NVIDIA, Performance, Boost, Mods, Benchmark, This PC, Saves, Achievements, Storage, Versions, Diagnostics, News, Community, Settings, Controls, Overlay, Options, Presets, plus our **Models** page. |
+| **Models sliders** | Ten real engine keys for car, foliage and surface polygon detail, with 30 fps safe / Showcase / Max polygons blends written to `config\custom.toml`. Lower detail without touching the preset. |
+| **Prepare Shaders** | Classic-only pre-warm of the shader pipeline cache with in-button progress and click-to-cancel. Native prepares shaders automatically during Play. |
+| **Play Options** | Native | Classic switch with per-engine Fidelity 30 writes, backups and a fail-closed missing-engine path. No silent fallbacks. |
+| **Music box** | Local files, SoundCloud and Spotify (one-click Connect with bundled public Client ID, or your own dashboard Client ID), mini visualiser, media keys, auto-hush while the game runs. |
+| **Mods, saves, diagnostics** | Drag-and-drop mod install with enable/disable and backups; read-only Saves scanner; read-only Kerosene-compatible host naming; launch preflight; session history; log digest; mod conflict scanner; settings backup/restore. |
+| **Extras with personality** | Seasonal snow/petals/rain/leaves + a draggable pixel slime pet that eats particles, grows, gets launched and splats — toggleable, saved, harmless. |
+| **F10 overlay QoL** | Modified-tab count pills, search match count, per-tab focus memory, pending-restart Review navigator, `R` reset-to-default row, `H` controls reference. |
+
+---
+
+## Engines & requirements
+
+| | **Native** (fresh-store default) | **Classic** |
+|---|---|---|
+| What it is | Upstream **Suspect Native** starter driven by our `SuspicionNative.exe` host | Our `SuspicionVI.exe` fork of Suspect Classic 3.1.0 (GPL-3.0-or-later) |
+| GPU | **NVIDIA / AMD / Intel**, DX12 FL 12_0 / SM 6.6 | **NVIDIA RTX 20-series or newer** (GTX 16 / RTX 20+, AVX2) |
+| Upscaling | DLSS Quality on RTX; FSR on AMD / Intel (XeSS kept as Intel frame-gen backend only) | DLSS Quality + Ray Reconstruction |
+| Fidelity 30 target | 30 fps cap, frame generation `off` | 30 fps cap, frame generation `off`, `fidelity30.toml` |
+| In-game menu | `F1` Native menu | `F9` monitor · `F10` engine settings overlay |
+| Rendering cache | Builds on first launch (can take a while once) | Seeded from an existing Suspect cache when present; **Prepare Shaders** pre-warms it |
+
+- **OS:** Windows 11 x64 (engine compiled for `x86-64-v3` / AVX2).
+- **Reference machine:** RTX 5060 8 GB · Intel Core Ultra 5 225F · 16 GB RAM · 1920×1080 @ 240 Hz · Windows 11 (driver 32.0.16.2147).
+  Other hardware runs too; the launcher shows this as a neutral reference note, not a gate.
+- **Game files:** your own GTA VI PC install with `game\game_scarlett_master.exe`. `C:\Games\GTA6` is never written to.
+- **Launcher store:** `%LOCALAPPDATA%\SuspicionVI\` (auto-migrates a previous `%LOCALAPPDATA%\CompatLabVI` store once).
+
+### Fidelity 30 — what was measured
+
+Classic engine, 5-minute in-play run on the reference machine (`run-fidelity30-test.ps1 -Seconds 300`):
+
+| Window | Avg fps | Avg ms | p99 ms |
+|---|---:|---:|---:|
+| Whole play session (5 min) | **27.23** | 36.73 | 82.8 |
+| Settled (t ≥ 134.5 s) | **28.88** | 34.62 | 45.2 |
+| Last minute (t ≥ 246.6 s) | **29.76** | 33.60 | 42.2 |
+
+Steady-state blocks sit on the 30 fps cap (29.2–30.0 fps) with `card_busy_ms` 19.8–27.0 (73–81 % busy at cap).
+The overall average is pulled down by the first visit of a dense area (VRAM/commit pressure, texture thinning,
+one transition hitch) before the scene settles.
+
+Native on the same card: **30.0 fps steady** (~33.3 ms), 1080p, DLSS Quality, RT hardware, ~1.6 GB VRAM in the
+measured session. Frame generation off; the cap is the binding limit. Hitches shrink as caches warm — they are not
+eliminated. Full numbers and honest caveats: [Limitations and honest notes](port/suspicion/README.md#limitations-and-honest-notes).
+
+---
+
+## What is in this repository
+
+The repo holds **source, docs and original brand art only** — no game files, no compiled binaries, no runtime DLLs,
+no zips. Release binaries live as GitHub release assets.
 
 | Path | What it is |
 |---|---|
-| `src\Compat.Core\` | CompatLab core library (`net10.0`): capabilities, compatibility rules, advice engine, diagnostics, reporting, JSON diff, log summarizer, plugin scanner, workspace doctor, logging, errors, settings, plugin manifest validator, update verifier/stager, targets, workspace bootstrap, benchmarks. |
-| `src\Compat.Platform\` | Windows platform probe (`net10.0-windows`): OS/CPU/memory/GPU/display/power via Win32, DXGI adapter enumeration, D3D12 device probe, file metadata inspector. |
-| `src\Compat.Cli\` | `CompatLab.Cli` (`net10.0-windows`): command-line surface over Core + Platform. |
-| `tests\Compat.Tests\` | Custom console test runner: 102 tests covering Core, Platform, Settings, Plugins, Updates, Targets, Diagnostics, Workspace, Benchmarks, Advice, Diff, Reporting. |
-| `scripts\build.ps1`, `scripts\test.ps1` | Build (Release, warnings as errors) and test (102 tests + CLI selftest, 10 checks) entry points. |
-| `scripts\check-public.ps1` | Public-repository hygiene gate (personal paths, secrets, prohibited binaries, oversized files). |
-| `port\suspicion\` | Suspicion VI: launcher source, engine fork source, brand assets, presets, tooling and docs. Start with `port\suspicion\README.md`. |
-| `port\` | Earlier Suspect port scripts, presets and verification docs (start with `port\README.md`); compiled binaries are not committed. |
-| `docs\` | Engineering review (`docs\ENGINEERING-REVIEW-PASSES.md`), per-pass source parts (`docs\review\`), research notes (`docs\research\`) and [publication guide](docs\PUBLISHING.md). |
-| `references\Suspect\` | Not in git: local read-only upstream clone at commit `25ca103d` (ignored by `.gitignore`). |
+| `port\suspicion\` | **Suspicion VI** — launcher source, Native host source, engine fork source, brand assets, presets, tooling and docs. Start with [`port\suspicion\README.md`](port/suspicion/README.md). |
+| `port\suspicion\docs\media\` | README banner and launcher screenshots. |
+| `src\Compat.Core\`, `src\Compat.Platform\`, `src\Compat.Cli\` | **CompatLab VI 0.1.0** — independent compatibility research framework (`net10.0`): capability matrix, advice engine, diagnostics, reporting, JSON diff, log summarizer, plugin/update validators, benchmarks, Windows/D3D12 hardware probe. |
+| `tests\Compat.Tests\` | CompatLab console test runner: 102 tests. |
+| `scripts\` | Build (warnings as errors), test, and the public-repository hygiene gate `check-public.ps1`. |
+| `port\` | Earlier port scripts, presets and verification docs (see `port\README.md`); compiled binaries are not committed. |
+| `docs\` | Engineering review passes, research notes and the publication guide. |
+| `.github\workflows\ci.yml` | CI: builds/tests CompatLab and builds the Suspicion launcher on `windows-latest`. |
 
-Runtime/build folders such as `logs\`, `backups\`, `cache\`, `temp\`, `reports\`, `artifacts\`, `bin\`, `obj\` and
-`port\suspicion\build\` are local-only and gitignored.
-
----
-
-## 2. Requirements
-
-- **Windows 11 x64** (the engine is compiled for `x86-64-v3` / AVX2).
-- **.NET 10 SDK** for CompatLab and the Suspicion launcher.
-- **PowerShell 7** (`pwsh`) recommended for the scripts (Windows PowerShell 5.1 also works for most).
-- **Rust 1.98.1** with the `x86_64-pc-windows-msvc` target and MSVC build tools — only needed to build the engine
-  (`port\suspicion\engine-src\rust-toolchain.toml` pins the toolchain).
-- **Your own GTA VI PC game files** (default `C:\Games\GTA6` with `game\game_scarlett_master.exe`).
-- **NVIDIA RTX 20-series or newer** for the full DLSS Ray Reconstruction path. Reference build the defaults and
-  Fidelity 30 profile are tuned around: **RTX 5060 8 GB, Intel Core Ultra 5 225F, 16 GB RAM, Windows 11**
-  (the launcher shows this as a neutral note and runs on other hardware too, without frame-rate guarantees).
-- **NVIDIA DLSS / Streamline runtime folders** `dlss\`, `dlssnr\fp8\`, `streamline\` beside `SuspicionVI.exe`:
-  these are NVIDIA redistributables and are deliberately **not** in this repository. The build script stages them
-  locally from `%LOCALAPPDATA%\Suspect\versions\v3.1.0-local-61431c76` when that runtime exists on your machine; copy
-  them from your own Suspect/game runtime otherwise.
-
-No third-party NuGet packages are used by CompatLab. The Suspicion launcher references
-`Microsoft.Web.WebView2` 1.0.4443.33 (BSD-3-Clause, Microsoft) for its embedded online-music host.
-
----
-
-## 3. Build, test, run — CompatLab VI
+### Build from source
 
 ```powershell
-# from the repository root
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1     # Release, warnings as errors
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1      # 102 tests + CLI selftest
-```
-
-Run the CLI directly (Release build):
-
-```powershell
-$cli = '.\src\Compat.Cli\bin\Release\net10.0-windows\CompatLab.Cli.exe'
-& $cli --help
-& $cli version
-& $cli env            # hardware/OS/display/D3D12/Vulkan snapshot (read-only)
-& $cli capabilities   # capability matrix with evidence
-& $cli advisor        # deterministic tuning recommendation (fidelity30 / conservative / lite)
-& $cli doctor         # workspace health check (8 checks, exit 1 on failure)
-& $cli report         # combined sanitised hardware + advice + workspace report (markdown/json/html)
-& $cli audit          # non-destructive workspace inventory
-& $cli selftest       # 10 deterministic core checks
-```
-
-Command surface (from `--help`):
-
-- `bootstrap` — create/verify workspace directories and write probe
-- `env`, `capabilities`, `advisor [--json]`, `audit`, `version`, `selftest`
-- `doctor [--json]` — read-only workspace health check; exit 1 when any check fails
-- `report [--format markdown|json|html] [--output <file>] [--yes]` — sanitised combined compatibility report (fails closed if the sanitiser flags anything); `--output` is PathGuard-validated inside the workspace and refuses to overwrite an existing file without `--yes`
-- `diff <left.json> <right.json>` — bounded recursive JSON diff (added/removed/changed paths + summary)
-- `target validate <path> [--authorized]`, `target inspect <path> --authorized` (read-only metadata, never opens file content)
-- `settings show | validate <file> | backup | list-backups | restore <name> | reset --yes`
-- `diagnose [--output <file>] [--exclude <key,key>] [--format text|json]` (sanitised report; export stays inside the workspace)
-- `bench analyze <file> | import <file> | list | compare <a> <b> | csv <file> | summary-csv`
-- `plugin validate <manifest.json>`, `plugin list [--dir <path>]` (per-manifest validity + summary, exit 1 on any invalid)
-- `update verify <manifest.json> [--artifact <file>]`, `update stage <manifest.json> --artifact <file> --yes`
-- `logs tail [count]`, `logs summary [--limit N] [--json]` (bounded counts by level/component/event, redacted error list)
-- `testbed path | run [args...]`
-
-Anything that writes uses the workspace (`--workspace <dir>` or the current directory) and never writes to a target
-folder. For experiments use `--workspace` with a scratch directory under `%TEMP%`.
-
-### What CompatLab does not do
-
-- No Vulkan renderer or device discovery: the Vulkan loader is detected, no Vulkan device enumeration is implemented
-  (`capabilities` reports `[Unsupported]`).
-- No upscaling/frame-generation SDK in CompatLab itself: its graphics testbed is native-resolution only; the
-  `framegen-policy` rule never counts generated frames as native frames and does not expose 4x.
-- No D3D12 testbed binary is built by default: `capabilities` reports `graphics.d3d12.testbed` as `[Unsupported]`
-  until that binary is built.
-- No plugin execution or online updater: plugin and update features validate manifests, verify hashes, and stage
-  artifacts locally; there is no download client and no plugin runtime.
-- Hardware probing is Windows/D3D12 only.
-
----
-
-## 4. Suspicion VI — build, run, test
-
-Suspicion VI lives under `port\suspicion\`. Full launcher/engine details, features (Play Options — Native/Classic
-engine switch on Home, experimental 2x frame generation (`FrameGenEnabled` via `--frame-gen on|off`; the Graphics
-card edits `custom.toml` `fg_backend` / `fg_multiplier`), one-click Spotify Connect (bundled
-public Client ID sign-in plus an optional own dashboard Client ID), Models polygon sliders, slime pet, seasonal
-effects, music box with SoundCloud + Spotify online sources via WebView2, mods, saves, achievements reload, launch
-preflight checks, playtime session history, log triage digest, mod conflict scanner, settings backup/rollback, and
-the F10 overlay quality-of-life pack — modified-tab count pills, search match count, per-tab focus memory,
-pending-restart Review navigator, `R` reset-to-default and the `H` controls reference), store layout, CLI,
-reference Fidelity 30 profile and limitations are in **`port\suspicion\README.md`**.
-
-```powershell
-# launcher only (no Rust toolchain needed)
+# Suspicion VI — launcher only (no Rust toolchain needed)
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\port\suspicion\tools\build-suspicion.ps1 -SkipEngine
 
-# launcher + engine (requires Rust 1.98.1 + x86_64-pc-windows-msvc)
+# Suspicion VI — launcher + engine fork (Rust 1.98.1, x86_64-pc-windows-msvc, MSVC tools)
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\port\suspicion\tools\build-suspicion.ps1
 
-# outputs land in port\suspicion\SuspicionLauncher.exe and port\suspicion\SuspicionVI.exe (both gitignored)
+# Suspicion VI — release ship folder + SHA256SUMS.txt + one-download zip
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\port\suspicion\tools\stage-ship.ps1
+
+# CompatLab VI — build (Release, warnings as errors) and test (102 tests + 10 selftest)
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 ```
 
 Launcher UI click-test harness (PostMessage input, PrintWindow screenshots, isolated temp store):
@@ -136,45 +159,37 @@ Launcher UI click-test harness (PostMessage input, PrintWindow screenshots, isol
 pwsh -File .\port\suspicion\tools\ui-click-test.ps1 -Scenario all
 ```
 
-- **SuspicionLauncher.exe** — own C# WinForms/WPF hybrid app (namespace `Suspicion.Launcher`, version 3.0.0,
-  single-file, self-contained win-x64, .NET 10). Does not use or wrap `Suspect-Launcher.exe`.
-- **SuspicionVI.exe** — fork of the Suspect engine 3.1.0 rebranded Suspicion VI, built from `engine-src\`
-  (GPL-3.0-or-later; complete source and upstream notices included under `port\suspicion\`).
-- The engine is **not a native port**: it runs the game's own x64 code against your installed game files.
-- The **Fidelity 30** preset targets 30 fps on the reference 8 GB build with frame generation off; the launcher
-  exposes a Models page for polygon-detail sliders, a draggable killable slime pet, seasonal effects and more.
-- **Play Options** on Home switches between **Classic** (`SuspicionVI.exe`, NVIDIA only, `fidelity30.toml`, F10
-  overlay, default) and **Native** (installed Suspect Native at `%LOCALAPPDATA%\Suspect\native` — starter
-  `suspect-native.exe`, NVIDIA/AMD/Intel, Fidelity 30 written to its `settings.ini`/`menu_style.ini` with backups,
-  F1 menu). Both run 30 fps Fidelity 30; experimental 2x frame generation is controlled by `FrameGenEnabled`
-  (CLI `--frame-gen on|off` or seeded `launcher.json`, shown read-only as the Home hero chip), while the
-  Graphics-page frame-generation card edits `custom.toml` `fg_backend` / `fg_multiplier` only.
-  `EngineMode` and `FrameGenEnabled` persist in `config\launcher.json`; CLI flags `--engine-mode
-  classic|native` and `--frame-gen on|off` override per run (`--plan`, `--play`, `--preflight`), and
-  `--write-config [--engine-mode native]` selects which engine's settings it writes. A **Prepare Shaders**
-  button in the same Play gutter is Classic-only — it warms the shader pipeline cache ahead of time with
-  in-button progress and click-to-cancel, and stays disabled in Native (which prepares shaders automatically
-  during Play).
-- Other port tooling and verification notes live in `port\README.md` and `port\docs\`.
-- Runtime, saves and shader caches stay under `%LOCALAPPDATA%\SuspicionVI\` (override with `--store` or
-  `SUSPICION_STORE`); `C:\Games\GTA6` is only ever read.
+Build outputs land as `port\suspicion\SuspicionLauncher.exe`, `SuspicionNative.exe` and `SuspicionVI.exe` (all
+gitignored). Classic runtime DLL folders and the `native\` payload are staged locally from the machine's Suspect
+runtime; they are never committed. Full build details: [port/suspicion/README.md](port/suspicion/README.md).
+
+### CompatLab VI (research toolkit)
+
+CompatLab is the independent compatibility research side of the repo — no game files, Windows/D3D12 probing only:
+
+```powershell
+$cli = '.\src\Compat.Cli\bin\Release\net10.0-windows\CompatLab.Cli.exe'
+& $cli env            # hardware/OS/display/D3D12 snapshot (read-only)
+& $cli capabilities   # capability matrix with evidence
+& $cli advisor        # deterministic tuning recommendation (fidelity30 / conservative / lite)
+& $cli doctor         # workspace health check (8 checks, exit 1 on failure)
+& $cli report         # sanitised hardware + advice + workspace report (markdown/json/html)
+& $cli selftest       # 10 deterministic core checks
+```
+
+Also: `bootstrap`, `audit`, `diff`, `target`, `settings`, `diagnose`, `bench`, `plugin validate`, `update verify`,
+`logs tail|summary`, `testbed`, `version`. See `docs\PUBLISHING.md` and `--help` for the full surface. CompatLab does
+not execute plugins, run an online updater, enumerate Vulkan devices or ship a D3D12 testbed binary by default.
 
 ---
 
-## 5. Public repository safety
+## Public repository safety
 
-This workspace was prepared for a public GitHub push:
-
-- `.gitignore` blocks local stores, logs, backups, temp files, the upstream clone (`references\`), compiled binaries,
-  archives, NVIDIA runtime DLLs, local reference art and secrets.
-- `scripts/check-public.ps1` scans every file git would publish: personal names/profile paths, secret-shaped tokens,
-  private keys, prohibited binary types, oversized files and forbidden folders. CI runs it on every push and PR.
-- `docs/PUBLISHING.md` has the exact, safe sequence for creating the GitHub repository and pushing without exposing
-  personal data. Read it before the first push.
-- `.github/workflows/ci.yml` builds and tests CompatLab and builds the Suspicion launcher on `windows-latest`
-  (the Rust engine build is manual and needs the local NVIDIA runtime folders).
-
-Check before every commit:
+- `.gitignore` blocks local stores, logs, backups, temp files, the upstream clone (`references\`), compiled
+  binaries, archives, runtime DLLs, reference art and secrets.
+- `scripts\check-public.ps1` scans every file git would publish: personal paths/names, secret-shaped tokens,
+  private keys, forbidden binary types, oversized files and forbidden folders. CI runs it on every push and PR.
+- `C:\Games\GTA6` is **read-only** for every tool here.
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-public.ps1
@@ -182,28 +197,18 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-public.ps1
 
 ---
 
-## 6. Engineering review
+## Licensing & credits
 
-`docs\ENGINEERING-REVIEW-PASSES.md` holds 20 review passes (work packages) with 20 standard checks each, recorded as
-PASS / FAIL / N/A with evidence. The per-pass source parts are in `docs\review\`. Local temp paths and user names in
-those historical records have been replaced with generic placeholders; the reviews describe the development machine's
-state at the time, not a guarantee about every machine.
+- **Suspicion VI engine fork (`port\suspicion\engine-src`, `SuspicionVI.exe` built from it):** **GPL-3.0-or-later** —
+  see [`LICENSE`](LICENSE), `port\suspicion\LICENSE`, `port\suspicion\NOTICE.md` and `port\suspicion\NOTICE-SUSPICION.md`.
+- **Original CompatLab VI code (`src\`, `tests\`, `scripts\`) and the Suspicion launcher / Native host
+  (`port\suspicion\launcher-src`):** **MIT** — see [`LICENSE-MIT`](LICENSE-MIT).
+- **Suspect upstream:** [DKSus17/Suspect](https://github.com/DKSus17/Suspect), commit `25ca103d50972ad54d207c3a1b63c377ba34d807`,
+  GPL-3.0-or-later. Upstream notices are retained in `port\suspicion\NOTICE.md`.
+- **Pixelify Sans** (launcher, SIL OFL 1.1) and **Inter** (engine UI, SIL OFL 1.1) ship with their licence texts.
+- **NVIDIA DLSS / Streamline, AMD FSR, Intel XeSS, Microsoft D3D12 Agility SDK, SDL3** runtime files are third-party
+  redistributables bundled unmodified in the release zip under their own licences (texts ship beside them); they
+  are not part of the source repository.
+- **GTA VI** and all Rockstar Games assets belong to their respective owners. Nothing from the game is included.
 
----
-
-## 7. Licensing and credits
-
-- **Repository as a whole / engine fork (`port\suspicion\engine-src`, `port\suspicion\SuspicionVI.exe` built from it)**:
-  **GPL-3.0-or-later** — see [`LICENSE`](LICENSE), `port\suspicion\LICENSE` and `port\suspicion\NOTICE.md`
-  (upstream Suspect `NOTICE.md`, third-party licences in `port\suspicion\engine-src\packaging\licenses` and
-  `port\suspicion\engine-src\third-party`).
-- **Original CompatLab VI code (`src\`, `tests\`, `scripts\`) and the Suspicion launcher (`port\suspicion\launcher-src`)**:
-  **MIT** — see [`LICENSE-MIT`](LICENSE-MIT) and the copyright line in `Directory.Build.props`.
-- **Suspect upstream**: <https://github.com/DKSus17/Suspect>, commit
-  `25ca103d50972ad54d207c3a1b63c377ba34d807`, GPL-3.0-or-later. All upstream notices are retained in
-  `port\suspicion\NOTICE.md` and `port\suspicion\NOTICE-SUSPICION.md`.
-- **Pixelify Sans** font: SIL Open Font License 1.1 — `port\suspicion\launcher-src\SuspicionLauncher\Assets\Fonts\OFL.txt`.
-- **Inter** font (engine UI, `suspect-ui`): SIL Open Font License 1.1 — `port\suspicion\engine-src\crates\suspect-ui\assets\fonts\Inter-LICENSE.txt`.
-- **NVIDIA DLSS / Streamline** runtime DLLs are not included in this repository; they remain subject to NVIDIA's own
-  licence terms when staged locally from a legitimate runtime.
-- **GTA VI** and all Rockstar Games assets are the property of their respective owners. No game assets are included.
+<p align="center"><sub>Suspicion VI 3.1.0 · one zip · extract · play · built to run like it should</sub></p>

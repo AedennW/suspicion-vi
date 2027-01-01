@@ -132,7 +132,7 @@ Write-Output 'ship staging OK'
 
 # 6. One-download zip: top-level SuspicionVI\ folder holding the allowlisted ship folder byte for byte.
 if (-not $SkipZip) {
-    if (-not $ZipPath) { $ZipPath = Join-Path (Split-Path -Parent $OutDir) 'SuspicionVI-3.0.0-win-x64.zip' }
+    if (-not $ZipPath) { $ZipPath = Join-Path (Split-Path -Parent $OutDir) 'SuspicionVI-3.1.0-win-x64.zip' }
     $ZipPath = [IO.Path]::GetFullPath($ZipPath)
     $distDir = Split-Path -Parent $ZipPath
     if (-not (Test-Path -LiteralPath $distDir)) { New-Item -ItemType Directory -Force -Path $distDir | Out-Null }

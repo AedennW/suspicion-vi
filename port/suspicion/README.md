@@ -1,15 +1,37 @@
+<p align="center">
+  <img src="docs/media/banner.png" alt="Suspicion VI — Built to run like it should." width="100%">
+</p>
+
+<p align="center">
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/release-v3.1.0-3FE7FF?style=for-the-badge&labelColor=0F1624" alt="Release v3.1.0"></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/download-one--zip%20%C2%B7%20extract%20%C2%B7%20play-6E8BFF?style=for-the-badge&labelColor=0F1624" alt="Download one zip"></a>
+  <img src="https://img.shields.io/badge/engine-Native%20%2B%20Classic-B28CFF?style=for-the-badge&labelColor=0F1624" alt="Native + Classic">
+  <img src="https://img.shields.io/badge/platform-Windows%2011%20x64-4CF0AE?style=for-the-badge&labelColor=0F1624" alt="Windows 11 x64">
+  <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-FFC96E?style=for-the-badge&labelColor=0F1624" alt="GPL-3.0-or-later">
+</p>
+
 # Suspicion VI — own launcher + own engine build
 
-Two own executables built from `port\suspicion\` (the compiled `.exe` files and NVIDIA runtime DLLs are
-gitignored and never part of the public repository):
+**Suspicion VI 3.1.0** is a one-download GTA VI PC compatibility port for Windows 11 x64: its own midnight-glass
+launcher, its own Native host, and its own branded engine build, tuned around a **Fidelity 30** profile — a locked,
+smooth 30 fps target with **frame generation off** and **DLSS Quality + Ray Reconstruction** still on. It runs
+against your own copy of the game files (`C:\Games\GTA6`, read-only) and ships nothing from the game.
+
+Two own executables are built from `port\suspicion\` (the compiled `.exe` files and NVIDIA runtime DLLs are
+gitignored and never part of the public source repository):
 
 | File | What it is |
 |---|---|
-| `SuspicionLauncher.exe` | Our launcher. Own C# WinForms/WPF hybrid app (namespace `Suspicion.Launcher`, version 3.0.0, single-file, self-contained win-x64, .NET 10). Does not use, wrap, or call `Suspect-Launcher.exe`. |
+| `SuspicionLauncher.exe` | Our launcher. Own C# WinForms/WPF hybrid app (namespace `Suspicion.Launcher`, version 3.1.0, single-file, self-contained win-x64, .NET 10). Does not use, wrap, or call `Suspect-Launcher.exe`. |
+| `SuspicionNative.exe` | Our Native host: launches the bundled Suspect Native starter, seeds the cache, tees logs and turns Native's fps lines into the launcher's live frame readout. |
 | `SuspicionVI.exe` | Our engine build. Fork of the Suspect engine 3.1.0 (GPL-3.0-or-later, upstream commit `25ca103d`) rebranded **Suspicion VI** (product `SUSPICION`) with our S-mark icon, window title/version resource and bare-launch defaults. Runs the game files in `C:\Games\GTA6`. |
 
 Reference machine: **RTX 5060 8 GB + Intel Core Ultra 5 225F + 16 GB RAM + Windows 11** (the launcher runs on other hardware too and shows this as a neutral reference-build note, not a match gate); game files at `C:\Games\GTA6` (read-only — nothing here writes to it).
 Profile: **Fidelity 30** — the engine's Best picture (8 GB class) settings tuned for 30 fps, frame generation OFF.
+
+<p align="center">
+  <img src="docs/media/shot-home.png" alt="Suspicion VI launcher — Play page" width="880">
+</p>
 
 ## Brand — Suspicion VI
 
@@ -48,15 +70,59 @@ The launcher is a frameless, per-monitor-DPI-aware window (`FormBorderStyle.None
 - **Microsoft Edge WebView2 Runtime** for online music only (SoundCloud / Spotify). It ships with Windows 11 and current Windows 10; the launcher needs nothing else installed (`WebView2Loader.dll` is bundled in the single-file exe). Local music never touches WebView2.
 - `C:\Games\GTA6` is only read. Everything we write lives under `%LOCALAPPDATA%\SuspicionVI\` (override with `--store` or `SUSPICION_STORE`).
 
-### Download and run (release zip)
+## Quick start — how to run it (step by step)
 
-The GitHub release asset `SuspicionVI-3.0.0-win-x64.zip` is a one-download, extract-and-play package:
+**What you need:** Windows 11 x64, your own GTA VI PC game files (default `C:\Games\GTA6` with
+`game\game_scarlett_master.exe`), and the release zip. Nothing else — no .NET runtime, no Streamline / DLSS / FSR /
+XeSS SDKs, no Visual C++ redistributable, no installer.
 
-1. Download the zip and extract it (for example to `D:\SuspicionVI\`). The archive holds one top-level `SuspicionVI\` folder with the launcher, both engines and every runtime they need — **no GTA VI game files**.
-2. Double-click `SuspicionLauncher.exe`.
-3. Point the launcher at your own GTA VI PC install if it is not at `C:\Games\GTA6`, then press **PLAY**.
+1. **Download** `SuspicionVI-3.1.0-win-x64.zip` from the [latest release](../../releases/latest)
+   (and optionally `SuspicionVI-3.1.0-win-x64.zip.sha256` or `SHA256SUMS.txt` to verify it).
+2. **Extract** the whole zip somewhere you own, for example `D:\SuspicionVI\`. It contains one top-level
+   `SuspicionVI\` folder with the launcher, the Native host, the Classic engine and every runtime DLL they need —
+   **no GTA VI game files**.
+3. **Double-click `SuspicionLauncher.exe`.** No install step. Windows SmartScreen may show "Windows protected your
+   PC" because the build is unsigned — click **More info → Run anyway**.
+4. **Check the game folder.** The launcher defaults to `C:\Games\GTA6` and shows `Preflight: ready` when it finds
+   `game\game_scarlett_master.exe`. If your copy lives elsewhere, click **Configure graphics** / the game-folder
+   picker and point it at your GTA VI folder (or pass `--game-dir <path>`).
+5. **Pick the engine** in **Play Options** on the Home page: **Native** (default for a fresh store — NVIDIA / AMD /
+   Intel) or **Classic** (our `SuspicionVI.exe` fork, NVIDIA only). Both run Fidelity 30 at a 30 fps cap with frame
+   generation off.
+6. **Press PLAY.** On the first Native run the launcher provisions `%LOCALAPPDATA%\Suspect\native` from the bundled
+   `native\` folder (hardlinked when the zip and `%LOCALAPPDATA%` share a volume, copied otherwise; an existing
+   install is never overwritten). Native builds its own render cache on first launch, so the very first start can
+   take a while before the menu appears — later starts are much faster.
+7. **In game:** `F1` opens the Native menu; with the Classic engine `F9` is the performance monitor and `F10` the
+   engine settings overlay. Quitting the game returns you to the launcher, which records the session in history.
 
-Nothing else needs installing: no Streamline, DLSS, FSR or XeSS SDKs, no .NET runtime, no Visual C++ redistributable. A fresh store defaults to the **Native** engine (NVIDIA / AMD / Intel); Classic stays selectable. On first Native use the launcher provisions `%LOCALAPPDATA%\Suspect\native` from the bundled `native\` folder — hardlinked when the zip and `%LOCALAPPDATA%` are on the same volume, copied otherwise — without overwriting an existing install. Native writes its own render cache on first launch, so the very first start can take a while before the menu appears. You still need your own copy of the GTA VI PC game files; they are not in the zip.
+Classic only — optional: press **Prepare Shaders** before **PLAY** to warm the Classic pipeline cache ahead of time
+(in-button progress, click to cancel). Native prepares shaders automatically while the game loads.
+
+### Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| SmartScreen "Windows protected your PC" | Unsigned build: **More info → Run anyway**. |
+| `Preflight: blocked` / game exe missing | Point the game folder at your own install (`game\game_scarlett_master.exe`). The launcher never bundles game files. |
+| UAC prompt on launch | Expected once: the launcher registers the 2048 MiB NVIDIA shader-heap profile for `SuspicionVI.exe` if it is missing. |
+| First Native launch sits on a black/loading window | Normal once: Native compiles its render cache on first start. Wait it out; the next launch is faster. |
+| Very low FPS | Check **Play Options** shows Fidelity 30 and frame generation is OFF; close background downloads; let the first area finish streaming. See [Limitations and honest notes](#limitations-and-honest-notes). |
+| Where is my config / logs? | `%LOCALAPPDATA%\SuspicionVI\` (`config\`, `logs\`, `cache\`, `saves\`). Override with `--store` or `SUSPICION_STORE`. |
+
+### Gallery
+
+| Home — Play, Play Options, Fidelity 30 and live hardware | Models — polygon detail sliders for lower-fidelity cars and foliage |
+|---|---|
+| ![Home page](docs/media/shot-home.png) | ![Models page](docs/media/shot-models.png) |
+| **Native selected** — the default engine for a fresh store | **Prepare Shaders** — warm the Classic shader pipeline before Play |
+| ![Native Play Options](docs/media/shot-native.png) | ![Prepare Shaders](docs/media/shot-prepare-shaders.png) |
+| **Mods** — drag-and-drop install, enable/disable, backups | **Settings** — launcher, store and appearance |
+| ![Mods page](docs/media/shot-mods.png) | ![Settings page](docs/media/shot-settings.png) |
+
+Nothing else needs installing, and you still need your own copy of the GTA VI PC game files — they are not in the
+zip. The archive is ~977 MB; the extracted `SuspicionVI\` folder is 65 files / ~1.54 GB (launcher, Native host,
+Classic engine, NVIDIA Classic runtime DLLs and the 43-file Native payload covering NVIDIA / AMD / Intel).
 
 ## Store and migration from CompatLab VI
 
@@ -144,7 +210,7 @@ PLAY / `--play` / `--write-config` does. The gutter has **no frame-generation ro
 profile keys in `config\custom.toml`, while `FrameGenEnabled` (off by default, persisted in `config\launcher.json`)
 is set only by CLI `--frame-gen on|off` and reported by the Home hero chips and state line.
 
-- **Classic** (default) — our `SuspicionVI.exe` fork of Suspect Classic 3.1.0: **NVIDIA only** (GTX 16 / RTX 20+,
+- **Classic** — our `SuspicionVI.exe` fork of Suspect Classic 3.1.0: **NVIDIA only** (GTX 16 / RTX 20+,
   AVX2), runs `fidelity30.toml` with the F10 overlay. Benchmark is Classic-only.
 - **Native** — the upstream **Suspect Native** starter at `%LOCALAPPDATA%\Suspect\native\suspect-native.exe`
   (**NVIDIA / AMD / Intel**, DX12 FL 12_0 / SM 6.6, own F1 menu). The release zip bundles the starter, its
@@ -448,7 +514,7 @@ SuspicionLauncher.exe --log-digest [--json]    Print counts + top findings for t
 SuspicionLauncher.exe --mods-conflicts [--json] List game files claimed by two or more installed mods
 SuspicionLauncher.exe --list-presets           List built-in presets
 SuspicionLauncher.exe --write-config           Write the selected preset to the store's config\suspect.toml
-SuspicionLauncher.exe --version                Print launcher version (SuspicionLauncher 3.0.0 (Suspicion VI))
+SuspicionLauncher.exe --version                Print launcher version (SuspicionLauncher 3.1.0 (Suspicion VI))
 SuspicionLauncher.exe --help                   Print usage
 
 Options:
@@ -667,24 +733,25 @@ Music scenarios set `SUSPICION_MUSIC_HOST=off` and the auth stub so they run off
 
 ## Hashes
 
-Built 2026-12-31. `tools\stage-ship.ps1` copies the runtime allowlist into `port\suspicion\dist\suspicion\`
-(65 files, 1,538.9 MB / 1,613,622,860 bytes — no README, brand art, tools, logs, sources, build output or game
+Built 2026-12-31 (Suspicion VI 3.1.0). `tools\stage-ship.ps1` copies the runtime allowlist into `port\suspicion\dist\suspicion\`
+(65 files, 1,538.9 MB / 1,613,622,819 bytes — no README, brand art, tools, logs, sources, build output or game
 files), fails on any missing or extra file, writes `dist\SHA256SUMS.txt` beside the ship folder, and packs the
-one-download release zip `dist\SuspicionVI-3.0.0-win-x64.zip` (top-level `SuspicionVI\` folder) with its
+one-download release zip `dist\SuspicionVI-3.1.0-win-x64.zip` (top-level `SuspicionVI\` folder) with its
 `.sha256` sidecar. Verify the staged files with:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\port\suspicion\SuspicionLauncher.exe,
-    .\port\suspicion\SuspicionVI.exe, .\port\suspicion\dist\SuspicionVI-3.0.0-win-x64.zip
+    .\port\suspicion\SuspicionNative.exe, .\port\suspicion\SuspicionVI.exe,
+    .\port\suspicion\dist\SuspicionVI-3.1.0-win-x64.zip
 ```
 
 | File | Bytes | Built (UTC) | SHA-256 |
 |---|---|---|---|
-| `SuspicionLauncher.exe` | 70,448,106 | 2026-12-31 (release build) | `6ca423876f71d5602fe819645fdf94044eb993c175552ea26d4db52baa15980f` |
-| `SuspicionNative.exe` (Native host) | 37,612,896 | 2026-12-31 (release build) | `8bc5ef9ece94a797a3ed4112fd363beb581f039a7232cd7026f03bbf5e6bd3fa` |
+| `SuspicionLauncher.exe` | 70,448,069 | 2026-12-31 (3.1.0 release build) | `b199cc6a72fbd63b577d139c0f405bd79d3235d0cb02920b6b3a15fa8058c4f5` |
+| `SuspicionNative.exe` (Native host) | 37,612,892 | 2026-12-31 (3.1.0 release build) | `d169e5ddb173e212abec6dc32017b51957643f3f7a160267c3d0001af761fe70` |
 | `SuspicionVI.exe` | 49,100,800 | 2026-12-31 06:11:12 | `bbd6b088fc90782ee1e8cf9bdeaf396c1d846a69972d60e4ce7efc258db749a2` |
 | `suspect-classic.exe` (hardlink alias of `SuspicionVI.exe`) | 49,100,800 | 2026-12-31 06:11:12 | `bbd6b088fc90782ee1e8cf9bdeaf396c1d846a69972d60e4ce7efc258db749a2` |
-| `SuspicionVI-3.0.0-win-x64.zip` (release asset) | 1,024,241,138 | 2026-12-31 (release build) | `f934ee777b257958172eaa48b8662a05cd4d9866e00e28d9d3586ed64bf5ecb1` |
+| `SuspicionVI-3.1.0-win-x64.zip` (release asset) | 1,024,241,074 | 2026-12-31 (3.1.0 release build) | `3aa1df0ba0fdca2e03e004a2d5206acd058c7a4f0ab5d81b4b63dda0c63f8dd4` |
 
 The 43 bundled `native\` payload files (starter, vendor DLLs, licences) are hashed individually in
 `dist\SHA256SUMS.txt`.
@@ -753,12 +820,13 @@ shipping changes (the `prepare-shaders` hover-only checks need an interactive cu
 
 ```
 port\suspicion\
-  SuspicionLauncher.exe      our launcher (local build output, gitignored, version 3.0.0)
+  SuspicionLauncher.exe      our launcher (local build output, gitignored, version 3.1.0)
   SuspicionVI.exe            our engine (local build output, gitignored)
   fidelity30.toml            profile source (embedded into the launcher as a resource)
   LICENSE  NOTICE.md         engine licence + upstream credits (in git)
   NOTICE-SUSPICION.md        provenance and our changes (in git)
   README.md                  this file (in git)
+  docs\media\                README banner and launcher screenshots (in git)
   brand\                     suspicion.ico, suspicion-icon-256.png, suspicion-icon-512.png, README.md (in git;
                              source-* reference art is local-only and gitignored)
   dlss\  dlssnr\  streamline\   NVIDIA runtime DLLs for Classic (local staging only, gitignored)
