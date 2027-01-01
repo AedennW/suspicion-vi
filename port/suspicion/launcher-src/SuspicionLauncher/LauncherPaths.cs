@@ -47,6 +47,7 @@ public sealed class LauncherPaths
     public string ScreenshotsDir => Path.Combine(Root, "screenshots");
     public string ReportsDir => Path.Combine(Root, "reports");
     public string StateDir => Path.Combine(Root, "state");
+    public string UpdatesDir => Path.Combine(Root, "updates");
     public string ProgressFile => Path.Combine(StateDir, "progress.json");
     public string SessionFile => Path.Combine(StateDir, "session.json");
 
@@ -150,7 +151,7 @@ public sealed class LauncherPaths
 
     public void EnsureDirectories()
     {
-        foreach (var dir in new[] { Root, ConfigDir, CacheDir, DataDir, LogsDir, ModsDir, MusicDir, BackupsDir, ScreenshotsDir, ReportsDir, StateDir })
+        foreach (var dir in new[] { Root, ConfigDir, CacheDir, DataDir, LogsDir, ModsDir, MusicDir, BackupsDir, ScreenshotsDir, ReportsDir, StateDir, UpdatesDir })
             Directory.CreateDirectory(dir);
     }
 }

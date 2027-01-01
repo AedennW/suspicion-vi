@@ -328,7 +328,7 @@ internal sealed partial class ShellView
         var limits = new (string Title, string Body)[]
         {
             ("Game files stay untouched", "Textures and geometry shipped inside C:\\Games\\GTA6 are not patched; the overhaul lives in the engine, its overlay, shaders and presentation layer."),
-            ("No account, store or auto-update", "The launcher has no remote login, payment or updater backend. Profiles, cache seeding and the shader heap helper run entirely offline."),
+            ("No account or store login", "The launcher has no remote login, payment or storefront. Profiles, cache seeding and the shader heap helper run offline; updates come straight from the GitHub release feed and are SHA-256 checked before install."),
             ("Mod browser not bundled", "Mods are loaded from the local mods folder; remote mod indexing and downloads from the reference launcher are not part of this build."),
         };
         var ly = li.Y + 32;

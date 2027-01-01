@@ -1061,7 +1061,7 @@ internal sealed partial class ShellView
         {
             ("One pair of binaries", "SuspicionLauncher.exe starts the engine and configures it; SuspicionVI.exe runs the game. Neither replaces the other.", Brand.Cyan),
             ("Game stays stock", "The game executable is launched with the generated config and environment; its files on disk are never patched.", Brand.Green),
-            ("DLL folders are read-only", "Runtime DLLs ship beside the engine. This page lists what is present; updates are manual file copies.", Brand.Lavender),
+            ("DLL folders are read-only", "Runtime DLLs ship beside the engine. This page lists what is present; the in-app updater replaces the whole install folder from a verified release zip.", Brand.Lavender),
         };
         foreach (var (title, body, accent) in notes)
         {
@@ -1163,7 +1163,7 @@ internal sealed partial class ShellView
         var scope = new (string Title, string Body)[]
         {
             ("No account or login", "The launcher has no sign-in, cloud sync, payment or remote profile. Everything runs from the local store."),
-            ("No auto-updater", "Builds are updated by replacing the two executables and their runtime folders by hand."),
+            ("Updates wait for your click", "A check runs once per launch, but nothing downloads or replaces files until you press Download and Restart & update; the old install stays intact if anything fails."),
             ("No remote mod browser", "Mods come from the local Suspicion mods folder and the shared legacy mods folder; see the Mods page."),
             ("No hosted community backend", "There is no chat, forum or telemetry endpoint in this build; the Logs and Reports folders are the support path."),
         };

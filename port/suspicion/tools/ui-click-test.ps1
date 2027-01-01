@@ -1086,11 +1086,14 @@ function Invoke-PointerSweep([IntPtr]$Handle, [double[]]$Ys) {
 # ---------------------------------------------------------------------------
 function Start-Launcher([string]$ExePath, [string]$StoreRoot, [string]$StartPage, [hashtable]$ExtraEnv = @{}) {
     $old = @{ SUSPICION_STORE = $env:SUSPICION_STORE; SUSPICION_START_PAGE = $env:SUSPICION_START_PAGE }
-    $keys = @('SUSPICION_STORE', 'SUSPICION_START_PAGE') + @($ExtraEnv.Keys)
+    $keys = @('SUSPICION_STORE', 'SUSPICION_START_PAGE', 'SUSPICION_UPDATE_FEED', 'SUSPICION_UPDATE_DISABLE', 'SUSPICION_UPDATE_AUTOCHECK', 'SUSPICION_UPDATE_NO_RELAUNCH', 'SUSPICION_UPDATE_DIR', 'SUSPICION_UPDATE_CHECK_TTL_MIN') + @($ExtraEnv.Keys)
     foreach ($k in $keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k) }
     try {
         [Environment]::SetEnvironmentVariable('SUSPICION_STORE', $StoreRoot, 'Process')
         [Environment]::SetEnvironmentVariable('SUSPICION_START_PAGE', $StartPage, 'Process')
+        # Default every scenario to the offline updater feed so no run can reach GitHub.
+        [Environment]::SetEnvironmentVariable('SUSPICION_UPDATE_FEED', 'off', 'Process')
+        foreach ($k in @('SUSPICION_UPDATE_DISABLE', 'SUSPICION_UPDATE_AUTOCHECK', 'SUSPICION_UPDATE_NO_RELAUNCH', 'SUSPICION_UPDATE_DIR', 'SUSPICION_UPDATE_CHECK_TTL_MIN')) { [Environment]::SetEnvironmentVariable($k, $null, 'Process') }
         foreach ($k in $ExtraEnv.Keys) { [Environment]::SetEnvironmentVariable($k, [string]$ExtraEnv[$k], 'Process') }
         $proc = Start-Process -FilePath $ExePath -WorkingDirectory (Split-Path $ExePath -Parent) -PassThru
     } finally {
@@ -6888,6 +6891,443 @@ function Invoke-PrepareShaders {
     }
 }
 
+# ---------------------------------------------------------------------------
+# scenario: updater
+# ---------------------------------------------------------------------------
+function New-UpdateFeedFixture([string]$Root, [string]$Tag, [string]$Version) {
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $null = New-Item -ItemType Directory -Force -Path $Root
+    $zipName = "SuspicionVI-$Version-win-x64.zip"
+    $zipPath = Join-Path $Root $zipName
+    if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+    $files = [ordered]@{
+        'SuspicionLauncher.exe' = [System.Text.Encoding]::ASCII.GetBytes("upd-launcher-$Version-" + ('L' * 48))
+        'SuspicionVI.exe'       = [System.Text.Encoding]::ASCII.GetBytes("upd-engine-$Version-" + ('E' * 48))
+        'VERSION'               = [System.Text.Encoding]::ASCII.GetBytes("$Version`n")
+    }
+    $hashes = [ordered]@{}
+    $fs = [System.IO.File]::Open($zipPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::ReadWrite)
+    try {
+        $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create, $true)
+        try {
+            foreach ($rel in @($files.Keys | Sort-Object)) {
+                $entry = $zip.CreateEntry('SuspicionVI/' + $rel, [System.IO.Compression.CompressionLevel]::Optimal)
+                $entry.LastWriteTime = [DateTimeOffset]::new(2027, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+                $bytes = [byte[]]$files[$rel]
+                $s = $entry.Open()
+                try { $s.Write($bytes, 0, $bytes.Length) } finally { $s.Dispose() }
+                $sha = [System.Security.Cryptography.SHA256]::Create()
+                try { $hashes[$rel] = ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant() } finally { $sha.Dispose() }
+            }
+        } finally { $zip.Dispose() }
+    } finally { $fs.Dispose() }
+    $zipHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $zipSize = (Get-Item -LiteralPath $zipPath).Length
+    $shaName = $zipName + '.sha256'
+    $sumsName = 'SHA256SUMS.txt'
+    $shaText = "$zipHash  $zipName`n"
+    Write-Utf8Text (Join-Path $Root $shaName) $shaText
+    $sumsText = (@($hashes.Keys | Sort-Object | ForEach-Object { "$($hashes[$_])  $_" }) -join "`n") + "`n"
+    Write-Utf8Text (Join-Path $Root $sumsName) $sumsText
+    $release = [ordered]@{
+        tag_name = $Tag
+        name     = "Suspicion VI $Version"
+        body     = "sha256:$('f' * 64)  stale body hash that must never be parsed`n"
+        html_url = "https://example.invalid/releases/tag/$Tag"
+        assets   = @(
+            [ordered]@{ name = $zipName; size = $zipSize; digest = "sha256:$zipHash"; browser_download_url = $zipName },
+            [ordered]@{ name = $shaName; size = ([System.Text.Encoding]::UTF8.GetByteCount($shaText)); browser_download_url = $shaName },
+            [ordered]@{ name = $sumsName; size = ([System.Text.Encoding]::UTF8.GetByteCount($sumsText)); browser_download_url = $sumsName }
+        )
+    }
+    $feedPath = Join-Path $Root 'feed.json'
+    Write-Utf8Text $feedPath ($release | ConvertTo-Json -Depth 8)
+    return [pscustomobject]@{
+        Root = $Root; FeedPath = $feedPath; ZipName = $zipName; ZipPath = $zipPath
+        ShaName = $shaName; SumsName = $sumsName; ZipHash = $zipHash; ZipSize = $zipSize
+    }
+}
+
+function New-UpdateInstall([string]$Dir, [string]$Version = '3.2.0') {
+    if (Test-Path -LiteralPath $Dir) { Remove-Item -LiteralPath $Dir -Recurse -Force }
+    $null = New-Item -ItemType Directory -Force -Path $Dir
+    Copy-Item -LiteralPath $Exe -Destination (Join-Path $Dir 'SuspicionLauncher.exe') -Force
+    Write-Utf8Text (Join-Path $Dir 'VERSION') "$Version`n"
+    # The launcher probes SuspicionVI.exe (ShaderHeap.Query) on startup; a text file makes Windows pop the
+    # "Unsupported 16-Bit Application" dialog, so the old engine must be a real PE that exits 0.
+    $stubCs = Join-Path $Dir 'engine-stub.cs'
+    Write-Utf8Text $stubCs "static class P { static int Main() { return 0; } }`r`n"
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not (Test-Path -LiteralPath $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
+    & $csc /nologo /target:exe "/out:$(Join-Path $Dir 'SuspicionVI.exe')" $stubCs | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $Dir 'SuspicionVI.exe'))) { throw 'engine stub compile failed' }
+    Remove-Item -LiteralPath $stubCs -Force -ErrorAction SilentlyContinue
+    Write-Utf8Text (Join-Path $Dir 'oldfile.txt') 'old-install-marker'
+}
+
+# Top-bar updater pill: (w - 276 - presetPillW, 18, 132, 26); preset pill "FIDELITY 30" is 74.884 px wide.
+function Get-UpdatePillGeometry([int]$W) {
+    $prW = 74.884
+    $x = $W - 276 - $prW
+    return [pscustomobject]@{ X = $x; Y = 18; W = 132; H = 26; Right = ($x + 132); Bottom = 44; Cx = ($x + 66); Cy = 31 }
+}
+
+# Home banner spans the content width (254, 82, w - 280, 44); action is 124x28 at right-12, dismiss 28x28 beside it.
+function Get-UpdateBannerGeometry([int]$W) {
+    $bw = $W - 280
+    $brX = 254; $brY = 82
+    $actX = $brX + $bw - 12 - 124
+    $disX = $actX - 8 - 28
+    return [pscustomobject]@{
+        X = $brX; Y = $brY; W = $bw; H = 44; Right = ($brX + $bw); Bottom = ($brY + 44)
+        Action  = [pscustomobject]@{ X = $actX; Y = 90; W = 124; H = 28; Cx = ($actX + 62); Cy = 104 }
+        Dismiss = [pscustomobject]@{ X = $disX; Y = 90; W = 28; H = 28; Cx = ($disX + 14); Cy = 104 }
+        TextX0 = ($brX + 14); TextX1 = ($actX - 16); TextY0 = 88; TextY1 = 122
+    }
+}
+
+# Crop inside the rounded pill border: the border's luminance crosses 60 and would fill the foreground mask.
+function Get-UpdatePillMatch([string]$ShotPath, [string]$Text, [string]$Wrong, [int]$W) {
+    $p = Get-UpdatePillGeometry $W
+    return Get-TextTemplateMatch -ShotPath $ShotPath -Text $Text -Wrong $Wrong -X0 ([int][Math]::Floor($p.X + 10)) -Y0 24 -X1 ([int][Math]::Ceiling($p.X + 122)) -Y1 38 -Px 9.5 -Threshold 60 -Bold
+}
+
+# Hidden pill leaves the background (~17 luma); any visible pill fills its left padding (24-36 luma).
+function Get-UpdatePillInteriorLuma([string]$ShotPath, [int]$W) {
+    $p = Get-UpdatePillGeometry $W
+    $bmp = [System.Drawing.Bitmap]::FromFile($ShotPath)
+    try {
+        $x0 = [int][Math]::Floor($p.X) + 8; $x1 = $x0 + 9
+        $sum = 0.0; $n = 0
+        for ($x = $x0; $x -le $x1; $x++) {
+            for ($y = 26; $y -le 36; $y++) {
+                $c = $bmp.GetPixel($x, $y)
+                $sum += (0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B); $n++
+            }
+        }
+        return ($sum / $n)
+    } finally { $bmp.Dispose() }
+}
+
+function Get-UpdateBannerMatch([string]$ShotPath, [string]$Text, [string]$Wrong, [int]$W) {
+    $g = Get-UpdateBannerGeometry $W
+    return Get-TextTemplateMatch -ShotPath $ShotPath -Text $Text -Wrong $Wrong -X0 ([int]$g.TextX0) -Y0 ([int]$g.TextY0) -X1 ([int]$g.TextX1) -Y1 ([int]$g.TextY1) -Px 11.5 -Threshold 60 -Bold
+}
+
+function Test-UpdateTemplate($Match, [double]$MinIou = 0.28, [double]$MinMargin = 0.04) {
+    return ($null -ne $Match) -and ($Match.ExpectedIou -ge $MinIou) -and (($Match.ExpectedIou - $Match.WrongIou) -ge $MinMargin)
+}
+
+function Format-UpdateTemplate($Match) {
+    if ($null -eq $Match) { return 'template=null' }
+    return ('iou={0:N3} wrong={1:N3} ink={2}x{3}' -f $Match.ExpectedIou, $Match.WrongIou, $Match.InkWidth, $Match.InkHeight)
+}
+
+function Assert-UpdatePillLabel([string]$ShotPath, [string]$Text, [string]$Wrong, [int]$W, [string]$Name) {
+    $m = Get-UpdatePillMatch $ShotPath $Text $Wrong $W
+    Assert-True (Test-UpdateTemplate $m) $Name (Format-UpdateTemplate $m)
+}
+
+function Wait-UpdatePillLabel([IntPtr]$Handle, [string]$FileName, [string]$Text, [string]$Wrong, [int]$W, [int]$TimeoutMs = 8000) {
+    $want = $Text; $bad = $Wrong; $win = $W
+    return Wait-ShotProbe $Handle $FileName {
+        param($s)
+        $m = Get-UpdatePillMatch $s.Path $want $bad $win
+        [pscustomobject]@{ Ok = (Test-UpdateTemplate $m); Match = $m }
+    } -TimeoutMs $TimeoutMs -IntervalMs 160
+}
+
+function Wait-UpdateBannerText([IntPtr]$Handle, [string]$FileName, [string]$Text, [string]$Wrong, [int]$W, [int]$TimeoutMs = 6000) {
+    $want = $Text; $bad = $Wrong; $win = $W
+    return Wait-ShotProbe $Handle $FileName {
+        param($s)
+        $m = Get-UpdateBannerMatch $s.Path $want $bad $win
+        [pscustomobject]@{ Ok = (Test-UpdateTemplate $m); Match = $m }
+    } -TimeoutMs $TimeoutMs -IntervalMs 180
+}
+
+function Assert-UpdateStatus([string]$ShotPath, [string]$Expected, [string]$Name) {
+    $ocr = Get-StatusBarTextOcr $ShotPath
+    Assert-True (Test-OcrApproxFragment $ocr $Expected 0.25) $Name ("ocr='" + $ocr + "'")
+}
+
+function Invoke-Updater {
+    Write-Host '--- scenario: updater ---'
+    $em = [string][char]0x2014
+    $base = Join-Path (Split-Path -Parent $Store) 'updater'
+    if (Test-Path -LiteralPath $base) { Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue }
+    $null = New-Item -ItemType Directory -Force -Path $base
+    $installDir = Join-Path $base 'install\upd-install'
+    $feedRoot = Join-Path $base 'feeds'
+    $proc = $null
+    $plainHomePath = $null
+
+    $fUp = New-UpdateFeedFixture (Join-Path $feedRoot 'uptodate') 'v3.2.0' '3.2.0'
+    $fNew = New-UpdateFeedFixture (Join-Path $feedRoot 'available') 'v9.9.9' '9.9.9'
+    New-UpdateInstall $installDir '3.2.0'
+    $installExe = Join-Path $installDir 'SuspicionLauncher.exe'
+    Assert-True ((Test-Path -LiteralPath $fUp.FeedPath) -and (Test-Path -LiteralPath $fNew.FeedPath)) 'updater: local feed fixtures written (v3.2.0 up-to-date, v9.9.9 available)'
+    Assert-True ((Test-Path -LiteralPath $installExe) -and (Test-Path -LiteralPath (Join-Path $installDir 'VERSION'))) 'updater: fake release install prepared (launcher copy + VERSION + engine stub)'
+
+    $pill1360 = Get-UpdatePillGeometry 1360
+    $pill1240 = Get-UpdatePillGeometry 1240
+    $ban1360 = Get-UpdateBannerGeometry 1360
+    Assert-True (($pill1360.X -gt 1000) -and ($pill1360.Right -eq (1360 - 136 - 74.884 - 8)) -and ($pill1240.Right -eq (1240 - 136 - 74.884 - 8))) 'updater: updater pill sits 8 px left of the preset pill at 1360 and 1240' ("p1360=$($pill1360.X),$($pill1360.Right) p1240=$($pill1240.X),$($pill1240.Right)")
+
+    # ---- 1. Ineligible install (publish exe lacks VERSION/engine beside it) hides the pill ----
+    try {
+        Reset-Store -Root $Store -LastPage 'home' -Static
+        $proc = Start-Launcher -ExePath $Exe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_UPDATE_FEED = $fNew.FeedPath; SUSPICION_UPDATE_AUTOCHECK = '0' }
+        if ($null -eq $proc) { Fail 'updater: publish launcher starts (eligibility probe)' 'no main window within 20s' }
+        else {
+            Pass 'updater: publish launcher starts (eligibility probe)'
+            Start-Sleep -Milliseconds 700
+            $shotNoMarker = Save-Shot $proc.Main 'updater-01-no-version-publish.png'
+            $noLuma = Get-UpdatePillInteriorLuma $shotNoMarker.Path 1360
+            Assert-True ($noLuma -lt 21) 'updater: non-release install hides the top-bar update pill' ("interiorLuma={0:N1}" -f $noLuma)
+            Assert-True ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) 'updater: no modal dialog (eligibility probe)'
+        }
+    } catch {
+        Fail 'updater: section 1 (eligibility) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+    }
+
+    # ---- 2. Idle pill, manual check up to date, 4 s revert, 1240x850 layout ----
+    try {
+        Reset-Store -Root $Store -LastPage 'home' -Static
+        $proc = Start-Launcher -ExePath $installExe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_UPDATE_FEED = $fUp.FeedPath; SUSPICION_UPDATE_AUTOCHECK = '0' }
+        if ($null -eq $proc) { Fail 'updater: launcher starts (fake install, up-to-date feed)' 'no main window within 20s' }
+        else {
+            Pass 'updater: launcher starts (fake install, up-to-date feed)'
+            Start-Sleep -Milliseconds 750
+            $shotIdle = Save-Shot $proc.Main 'updater-02-idle-1360x880.png'
+            $plainHomePath = $shotIdle.Path
+            Assert-True ($shotIdle.Colors -gt 8) 'updater: Home paints at 1360x880' ("colors=$($shotIdle.Colors)")
+            Assert-UpdatePillLabel $shotIdle.Path 'Check updates' 'Up to date' 1360 'updater: idle top-bar pill reads "Check updates" at 1360x880'
+
+            Click-At $proc.Shell $pill1360.Cx $pill1360.Cy
+            $wUp = Wait-UpdatePillLabel $proc.Main 'updater-03-uptodate.png' 'Up to date' 'Check updates' 1360 8000
+            Assert-True $wUp.Ok 'updater: manual check against v3.2.0 feed shows "Up to date"' (Format-UpdateTemplate $wUp.Value.Match)
+            $shotUp = $wUp.Shot
+            Assert-UpdatePillLabel $shotUp.Path 'Up to date' 'Check updates' 1360 'updater: Up to date pill label confirmed on captured frame'
+            Assert-UpdateStatus $shotUp.Path "You're on the latest version (3.2.0)." 'updater: Up to date status copy reads "You''re on the latest version (3.2.0)."'
+            $cachePath = Join-Path $Store 'state\update-check.json'
+            Assert-True (Test-Path -LiteralPath $cachePath) 'updater: check cache written to state\update-check.json'
+            $banIdleDiff = Get-ShotRectDiffCount $plainHomePath $shotUp.Path 254 82 1334 126 24
+            Assert-True ($banIdleDiff -eq 0) 'updater: Up to date draws no Home banner (strip identical to plain Home)' ("diff=$banIdleDiff")
+
+            $wBack = Wait-UpdatePillLabel $proc.Main 'updater-04-reverted.png' 'Check updates' 'Up to date' 1360 8000
+            Assert-True $wBack.Ok 'updater: Up to date pill reverts to "Check updates" after ~4 s' (Format-UpdateTemplate $wBack.Value.Match)
+
+            [SClick]::SetWindowPos($proc.Main, [IntPtr]::Zero, 40, 30, 1240, 850, 0x0014) | Out-Null
+            Start-Sleep -Milliseconds 650
+            $crMin = New-Object SClick+RECT
+            [SClick]::GetClientRect($proc.Shell, [ref]$crMin) | Out-Null
+            $cwMin = $crMin.R - $crMin.L; $chMin = $crMin.B - $crMin.T
+            Assert-True (($cwMin -eq 1240) -and ($chMin -eq 850)) 'updater: window resizes to 1240x850' "client=${cwMin}x${chMin}"
+            $shotMin = Save-Shot $proc.Main 'updater-05-idle-1240x850.png'
+            Assert-UpdatePillLabel $shotMin.Path 'Check updates' 'Up to date' 1240 'updater: idle pill reads "Check updates" at its 1240x850 position'
+            Assert-True ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) 'updater: no modal dialog (idle/check/min-window)'
+            Assert-True (Test-Alive $proc) 'updater: launcher alive after up-to-date check and resize'
+        }
+    } catch {
+        Fail 'updater: section 2 (up to date + layout) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+    }
+
+    # ---- 3. Available banner, dismiss, top-bar download -> Ready + staged files ----
+    try {
+        Reset-Store -Root $Store -LastPage 'home' -Static
+        $proc = Start-Launcher -ExePath $installExe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_UPDATE_FEED = $fNew.FeedPath; SUSPICION_UPDATE_AUTOCHECK = '0' }
+        if ($null -eq $proc) { Fail 'updater: launcher starts (available feed)' 'no main window within 20s' }
+        else {
+            Pass 'updater: launcher starts (available feed)'
+            Start-Sleep -Milliseconds 750
+            $shotPre = Save-Shot $proc.Main 'updater-06-idle-before-available.png'
+
+            Click-At $proc.Shell $pill1360.Cx $pill1360.Cy
+            $wAvail = Wait-UpdatePillLabel $proc.Main 'updater-07-available.png' 'Update 9.9.9' 'Check updates' 1360 8000
+            Assert-True $wAvail.Ok 'updater: manual check finds v9.9.9; pill reads "Update 9.9.9"' (Format-UpdateTemplate $wAvail.Value.Match)
+            $availText = 'Update 9.9.9 is available ' + $em + ' download 0.0 GB'
+            $wBan = Wait-UpdateBannerText $proc.Main 'updater-08-available-banner.png' $availText 'Update 9.9.9 is ready' 1360 5000
+            Assert-True $wBan.Ok ('updater: Home banner reads "Update 9.9.9 is available ' + $em + ' download 0.0 GB"') (Format-UpdateTemplate $wBan.Value.Match)
+            $shotAvail = $wBan.Shot
+            Assert-UpdatePillLabel $shotAvail.Path 'Update 9.9.9' 'Check updates' 1360 'updater: Available pill label persists on banner frame'
+            Assert-UpdateStatus $shotAvail.Path 'Update 9.9.9 is available.' 'updater: Available status bar copy'
+            $banDiff = Get-ShotRectDiffCount $shotPre.Path $shotAvail.Path 254 82 1334 126 24
+            Assert-True ($banDiff -gt 800) 'updater: Available banner paints in the Home top strip' ("diff=$banDiff")
+
+            Click-At $proc.Shell $ban1360.Dismiss.Cx $ban1360.Dismiss.Cy
+            Start-Sleep -Milliseconds 450
+            $shotDismiss = Save-Shot $proc.Main 'updater-09-dismissed.png'
+            $disDiff = Get-ShotRectDiffCount $shotAvail.Path $shotDismiss.Path 254 82 1334 126 24
+            Assert-True ($disDiff -gt 800) 'updater: dismissed banner region repaints back to the plain Home strip' ("diff=$disDiff")
+            $disPlain = Get-ShotRectDiffCount $plainHomePath $shotDismiss.Path 254 82 1334 126 24
+            Assert-True ($disPlain -eq 0) 'updater: banner dismiss (x) hides the Home banner (strip identical to plain Home)' ("diff=$disPlain")
+            Assert-UpdatePillLabel $shotDismiss.Path 'Update 9.9.9' 'Check updates' 1360 'updater: pill stays "Update 9.9.9" after dismissing banner'
+
+            Click-At $proc.Shell $pill1360.Cx $pill1360.Cy
+            $wReady = Wait-UpdatePillLabel $proc.Main 'updater-10-ready.png' 'Restart to update' 'Update 9.9.9' 1360 12000
+            Assert-True $wReady.Ok 'updater: clicking "Update 9.9.9" downloads + verifies and ends in "Restart to update"' (Format-UpdateTemplate $wReady.Value.Match)
+            $bReady = 'Update 9.9.9 is ready ' + $em + ' restart to install'
+            $wBanReady = Wait-UpdateBannerText $proc.Main 'updater-11-ready-banner.png' $bReady $availText 1360 5000
+            Assert-True $wBanReady.Ok ('updater: Ready banner reads "Update 9.9.9 is ready ' + $em + ' restart to install"') (Format-UpdateTemplate $wBanReady.Value.Match)
+            $shotReady = $wBanReady.Shot
+            Assert-UpdatePillLabel $shotReady.Path 'Restart to update' 'Update 9.9.9' 1360 'updater: Ready pill label confirmed on banner frame'
+            Assert-UpdateStatus $shotReady.Path 'Update 9.9.9 is ready — restart to install.' 'updater: Ready status bar copy'
+
+            $stageDir = Join-Path $Store 'updates\9.9.9'
+            $readyPath = Join-Path $stageDir 'ready.json'
+            $readyRaw = if (Test-Path -LiteralPath $readyPath) { Get-Content -LiteralPath $readyPath -Raw } else { '' }
+            $ready = $null
+            if ($readyRaw) { try { $ready = $readyRaw | ConvertFrom-Json } catch { } }
+            $readyOk = ($null -ne $ready) -and ($ready.version -eq '9.9.9') -and ($ready.sha256 -eq $fNew.ZipHash) -and ([string]$ready.zip -ieq (Join-Path $stageDir $fNew.ZipName)) -and ([string]$ready.sums -ieq (Join-Path $stageDir 'SHA256SUMS.txt')) -and ([string]$ready.shaAsset -ieq (Join-Path $stageDir $fNew.ShaName))
+            Assert-True $readyOk 'updater: ready.json staged with version/zip/sha256/sums/shaAsset for 9.9.9' ("raw=$readyRaw")
+            Assert-True ($readyRaw -match '"downloadedUtc":\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"') 'updater: ready.json downloadedUtc is ISO-8601 Z'
+            Assert-True ((Test-Path -LiteralPath (Join-Path $stageDir $fNew.ZipName)) -and (Test-Path -LiteralPath (Join-Path $stageDir $fNew.ShaName)) -and (Test-Path -LiteralPath (Join-Path $stageDir 'SHA256SUMS.txt'))) 'updater: zip, .sha256 and SHA256SUMS.txt staged beside ready.json'
+            $parts = @(Get-ChildItem -LiteralPath $stageDir -Filter '*.part' -ErrorAction SilentlyContinue)
+            Assert-True ($parts.Count -eq 0) 'updater: no .part file left after download/verify'
+            Assert-True ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) 'updater: no modal dialog during Available/download/Ready'
+            Assert-True (Test-Alive $proc) 'updater: launcher alive after download reaches Ready'
+        }
+    } catch {
+        Fail 'updater: section 3 (available/dismiss/download) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+    }
+
+    # ---- 4. Staged Ready survives restart with feed off; DISABLE=1 hides everything ----
+    try {
+        $proc = Start-Launcher -ExePath $installExe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_UPDATE_FEED = 'off'; SUSPICION_UPDATE_AUTOCHECK = '0' }
+        if ($null -eq $proc) { Fail 'updater: launcher starts (staged Ready, feed off)' 'no main window within 20s' }
+        else {
+            Pass 'updater: launcher starts (staged Ready, feed off)'
+            Start-Sleep -Milliseconds 750
+            $shotStaged = Save-Shot $proc.Main 'updater-12-ready-feed-off.png'
+            Assert-UpdatePillLabel $shotStaged.Path 'Restart to update' 'Check updates' 1360 'updater: staged ready.json shows Ready pill on restart with feed off'
+            $mStagedBan = Get-UpdateBannerMatch $shotStaged.Path $bReady $availText 1360
+            Assert-True (Test-UpdateTemplate $mStagedBan) 'updater: staged ready.json shows Ready banner even with feed off' (Format-UpdateTemplate $mStagedBan)
+        }
+    } catch {
+        Fail 'updater: section 4a (staged Ready feed off) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+    }
+
+    try {
+        $proc = Start-Launcher -ExePath $installExe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_UPDATE_FEED = 'off'; SUSPICION_UPDATE_AUTOCHECK = '0'; SUSPICION_UPDATE_DISABLE = '1' }
+        if ($null -eq $proc) { Fail 'updater: launcher starts (DISABLE=1)' 'no main window within 20s' }
+        else {
+            Pass 'updater: launcher starts (DISABLE=1)'
+            Start-Sleep -Milliseconds 750
+            $shotDis = Save-Shot $proc.Main 'updater-13-disabled-hides-staged.png'
+            $disLuma = Get-UpdatePillInteriorLuma $shotDis.Path 1360
+            Assert-True ($disLuma -lt 21) 'updater: SUSPICION_UPDATE_DISABLE=1 hides the update pill even with staged ready.json' ("interiorLuma={0:N1}" -f $disLuma)
+            $disBanDiff = Get-ShotRectDiffCount $plainHomePath $shotDis.Path 254 82 1334 126 24
+            Assert-True ($disBanDiff -eq 0) 'updater: SUSPICION_UPDATE_DISABLE=1 hides the Ready banner (strip identical to plain Home)' ("diff=$disBanDiff")
+        }
+    } catch {
+        Fail 'updater: section 4b (DISABLE=1) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+    }
+
+    # ---- 5. Failed check -> Update failed pill + banner, dismiss hides banner ----
+    try {
+        Reset-Store -Root $Store -LastPage 'home' -Static
+        $missingFeed = Join-Path $feedRoot 'missing\feed.json'
+        $proc = Start-Launcher -ExePath $installExe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_UPDATE_FEED = $missingFeed; SUSPICION_UPDATE_AUTOCHECK = '0' }
+        if ($null -eq $proc) { Fail 'updater: launcher starts (missing feed)' 'no main window within 20s' }
+        else {
+            Pass 'updater: launcher starts (missing feed)'
+            Start-Sleep -Milliseconds 750
+            Click-At $proc.Shell $pill1360.Cx $pill1360.Cy
+            $wFail = Wait-UpdatePillLabel $proc.Main 'updater-14-failed.png' 'Update failed' 'Check updates' 1360 8000
+            Assert-True $wFail.Ok 'updater: failed check shows "Update failed" pill' (Format-UpdateTemplate $wFail.Value.Match)
+            $shotFail = $wFail.Shot
+            $failText = 'Update failed ' + $em + " Couldn't reach GitHub " + $em + ' check your connection.'
+            $wFailBan = Wait-UpdateBannerText $proc.Main 'updater-15-failed-banner.png' $failText 'Update 9.9.9 is available' 1360 5000
+            Assert-True $wFailBan.Ok 'updater: failed check banner shows the error copy' (Format-UpdateTemplate $wFailBan.Value.Match)
+            $shotFailBan = $wFailBan.Shot
+            Assert-UpdateStatus $shotFailBan.Path "Couldn't reach GitHub — check your connection." 'updater: failed check status bar copy'
+            Click-At $proc.Shell $ban1360.Dismiss.Cx $ban1360.Dismiss.Cy
+            Start-Sleep -Milliseconds 450
+            $shotFailDis = Save-Shot $proc.Main 'updater-16-failed-dismissed.png'
+            $failDisDiff = Get-ShotRectDiffCount $shotFailBan.Path $shotFailDis.Path 255 83 1334 126 24
+            Assert-True ($failDisDiff -gt 800) 'updater: dismissed failed-check banner region repaints' ("diff=$failDisDiff")
+            $failPlainDiff = Get-ShotRectDiffCount $plainHomePath $shotFailDis.Path 254 82 1334 126 24
+            Assert-True ($failPlainDiff -eq 0) 'updater: dismiss hides the failed-check banner (strip identical to plain Home)' ("diff=$failPlainDiff")
+            Assert-UpdatePillLabel $shotFailDis.Path 'Update failed' 'Check updates' 1360 'updater: Update failed pill stays after dismissing banner'
+            Assert-True ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) 'updater: no modal dialog on failed check'
+        }
+    } catch {
+        Fail 'updater: section 5 (failed check) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+    }
+
+    # ---- 6. Ready -> Restart & update swaps install in place (NO_RELAUNCH so stub never starts) ----
+    try {
+        Reset-Store -Root $Store -LastPage 'home' -Static
+        $dl = Invoke-LauncherCliJson -ExePath $installExe -Arguments @('--update-download', '--store', $Store) -ExtraEnv @{ SUSPICION_UPDATE_FEED = $fNew.FeedPath }
+        Assert-True (($dl.ExitCode -eq 0) -and ($null -ne $dl.Json) -and ($dl.Json.state -eq 'ready')) 'updater: CLI --update-download stages 9.9.9 for the E2E apply' ("exit=$($dl.ExitCode) out=$($dl.StdOut) err=$($dl.StdErr)")
+
+        $proc = Start-Launcher -ExePath $installExe -StoreRoot $Store -StartPage 'home' -ExtraEnv @{ SUSPICION_UPDATE_FEED = 'off'; SUSPICION_UPDATE_AUTOCHECK = '0'; SUSPICION_UPDATE_NO_RELAUNCH = '1' }
+        if ($null -eq $proc) { Fail 'updater: launcher starts (E2E apply)' 'no main window within 20s' }
+        else {
+            Pass 'updater: launcher starts (E2E apply)'
+            Start-Sleep -Milliseconds 800
+            $shotE2E = Save-Shot $proc.Main 'updater-17-e2e-ready.png'
+            Assert-UpdatePillLabel $shotE2E.Path 'Restart to update' 'Check updates' 1360 'updater: E2E launch shows Ready pill from staged ready.json'
+
+            Click-At $proc.Shell $ban1360.Action.Cx $ban1360.Action.Cy
+            $exited = $false
+            try { $exited = $proc.Process.WaitForExit(15000) } catch { }
+            Assert-True $exited 'updater: Restart & update closes the launcher so the helper can swap' 'launcher still running after 15s'
+
+            $logPath = Join-Path $Store 'logs\update.log'
+            $swE = [System.Diagnostics.Stopwatch]::StartNew()
+            $logText = ''
+            while ($swE.ElapsedMilliseconds -lt 15000) {
+                if (Test-Path -LiteralPath $logPath) {
+                    $logText = Get-Content -LiteralPath $logPath -Raw -ErrorAction SilentlyContinue
+                    if ($logText -match 'apply ok\s*$') { break }
+                }
+                Start-Sleep -Milliseconds 150
+            }
+            Assert-True ($logText -match 'apply ok\s*$') 'updater: update helper finishes with "apply ok" in logs\update.log' ("log=" + ($logText -replace "`r?`n", ' | '))
+            Assert-True (($logText -match 'extract ok') -and ($logText -match 'verify ok 3') -and ($logText -match 'move old ok') -and ($logText -match 'move new ok')) 'updater: helper log records extract/verify/move old/move new ok' ("log=" + ($logText -replace "`r?`n", ' | '))
+            Assert-True (-not ($logText -match 'relaunch ok')) 'updater: SUSPICION_UPDATE_NO_RELAUNCH=1 suppresses the relaunch' ("log=" + ($logText -replace "`r?`n", ' | '))
+
+            $verNow = if (Test-Path -LiteralPath (Join-Path $installDir 'VERSION')) { (Get-Content -LiteralPath (Join-Path $installDir 'VERSION') -Raw).Trim() } else { '' }
+            Assert-True ($verNow -eq '9.9.9') 'updater: E2E install VERSION becomes 9.9.9' ("actual=$verNow")
+            $engineNow = if (Test-Path -LiteralPath (Join-Path $installDir 'SuspicionVI.exe')) { Get-Content -LiteralPath (Join-Path $installDir 'SuspicionVI.exe') -Raw } else { '' }
+            Assert-True ($engineNow -eq ("upd-engine-9.9.9-" + ('E' * 48))) 'updater: E2E SuspicionVI.exe replaced from update zip' ("actual=$engineNow")
+            $launcherNow = if (Test-Path -LiteralPath (Join-Path $installDir 'SuspicionLauncher.exe')) { Get-Content -LiteralPath (Join-Path $installDir 'SuspicionLauncher.exe') -Raw } else { '' }
+            Assert-True ($launcherNow -eq ("upd-launcher-9.9.9-" + ('L' * 48))) 'updater: E2E SuspicionLauncher.exe replaced from update zip' ("actual=$launcherNow")
+            Assert-True (-not (Test-Path -LiteralPath (Join-Path $installDir 'oldfile.txt'))) 'updater: E2E old unlisted file removed by swap'
+            Assert-True (Test-Path -LiteralPath (Join-Path $installDir 'SuspicionVI.exe')) 'updater: install folder keeps its original name (upd-install)'
+            $sib = @(Get-ChildItem -LiteralPath (Split-Path -Parent $installDir) -Force | Where-Object { $_.Name -like '.upd-install.old-*' -or $_.Name -like '.suspicion-update-*' } | ForEach-Object { $_.Name })
+            Assert-True ($sib.Count -eq 0) 'updater: E2E leaves no .old / .suspicion-update scratch folders beside the install' ("left=" + ($sib -join ','))
+            $stageDir2 = Join-Path $Store 'updates\9.9.9'
+            $stageLeft = @(Get-ChildItem -LiteralPath $stageDir2 -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+            Assert-True ($stageLeft.Count -eq 0) 'updater: E2E consumes staged zip, ready.json, SHA256SUMS.txt and .sha256' ("left=" + ($stageLeft -join ','))
+            Start-Sleep -Milliseconds 500
+            $relaunched = @()
+            try { $relaunched = @(Get-CimInstance Win32_Process -Filter "Name='SuspicionLauncher.exe'" -ErrorAction SilentlyContinue | Where-Object { ([string]$_.ExecutablePath).StartsWith($installDir, [StringComparison]::OrdinalIgnoreCase) -or ([string]$_.CommandLine).IndexOf($installDir, [StringComparison]::OrdinalIgnoreCase) -ge 0 }) } catch { }
+            Assert-True ($relaunched.Count -eq 0) 'updater: E2E NO_RELAUNCH leaves no launcher/helper process from the install folder' ("pids=" + (($relaunched | ForEach-Object { $_.ProcessId }) -join ','))
+        }
+    } catch {
+        Fail 'updater: section 6 (E2E apply) exception' $_.Exception.Message
+    } finally {
+        Stop-Launcher $proc; $proc = $null
+        try { Get-CimInstance Win32_Process -Filter "Name='SuspicionLauncher.exe'" -ErrorAction SilentlyContinue | Where-Object { ([string]$_.CommandLine).IndexOf($base, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } catch { }
+    }
+}
+
 # main
 # ---------------------------------------------------------------------------
 try {
@@ -6911,11 +7351,11 @@ try {
         }
     }
     if ($Scenario -contains 'all' -or $requested.Count -eq 0) {
-        $requested = @('mods-remove', 'nav', 'controls', 'models', 'extras', 'seasons', 'season-selector', 'scanner', 'music', 'music-account', 'preflight', 'sessions', 'log-digest', 'mods-conflicts', 'settings-backup', 'play-options', 'prepare-shaders')
+        $requested = @('mods-remove', 'nav', 'controls', 'models', 'extras', 'seasons', 'season-selector', 'scanner', 'music', 'music-account', 'preflight', 'sessions', 'log-digest', 'mods-conflicts', 'settings-backup', 'play-options', 'prepare-shaders', 'updater')
     }
-    $valid = @('mods-remove', 'nav', 'controls', 'models', 'extras', 'seasons', 'season-selector', 'scanner', 'music', 'music-account', 'preflight', 'sessions', 'log-digest', 'mods-conflicts', 'settings-backup', 'play-options', 'prepare-shaders')
+    $valid = @('mods-remove', 'nav', 'controls', 'models', 'extras', 'seasons', 'season-selector', 'scanner', 'music', 'music-account', 'preflight', 'sessions', 'log-digest', 'mods-conflicts', 'settings-backup', 'play-options', 'prepare-shaders', 'updater')
     foreach ($r in $requested) {
-        if ($valid -notcontains $r) { throw "Unknown scenario '$r'. Valid: all, mods-remove, nav, controls, models, extras, seasons, season-selector, scanner, music, music-account, preflight, sessions, log-digest, mods-conflicts, settings-backup, play-options, prepare-shaders" }
+        if ($valid -notcontains $r) { throw "Unknown scenario '$r'. Valid: all, mods-remove, nav, controls, models, extras, seasons, season-selector, scanner, music, music-account, preflight, sessions, log-digest, mods-conflicts, settings-backup, play-options, prepare-shaders, updater" }
     }
 
     Write-Host "EXE   $Exe"
@@ -6942,6 +7382,7 @@ try {
             'settings-backup' { Invoke-SettingsBackup }
             'play-options' { Invoke-PlayOptions }
             'prepare-shaders' { Invoke-PrepareShaders }
+            'updater'        { Invoke-Updater }
         }
     }
 } catch {

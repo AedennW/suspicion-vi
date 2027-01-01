@@ -10,7 +10,7 @@ internal static class Brand
     public const string Edition = "VI";
     public const string Slogan = "Built to run like it should.";
     public const string WindowTitle = "Suspicion VI";
-    public const string Version = "3.1.0";
+    public const string Version = "3.2.0";
 
     public static readonly Color Void = Color.FromArgb(0x05, 0x06, 0x0B);
     public static readonly Color Base = Color.FromArgb(0x08, 0x0C, 0x15);

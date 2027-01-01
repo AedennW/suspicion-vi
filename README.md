@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="releases/latest"><img src="https://img.shields.io/badge/release-v3.1.0-3FE7FF?style=for-the-badge&labelColor=0F1624" alt="Release v3.1.0"></a>
-  <a href="releases/latest"><img src="https://img.shields.io/badge/download-SuspicionVI--3.1.0--win--x64.zip-6E8BFF?style=for-the-badge&labelColor=0F1624" alt="Download the release zip"></a>
+  <a href="releases/latest"><img src="https://img.shields.io/badge/release-v3.2.0-3FE7FF?style=for-the-badge&labelColor=0F1624" alt="Release v3.2.0"></a>
+  <a href="releases/latest"><img src="https://img.shields.io/badge/download-SuspicionVI--3.2.0--win--x64.zip-6E8BFF?style=for-the-badge&labelColor=0F1624" alt="Download the release zip"></a>
   <img src="https://img.shields.io/badge/engine-Native%20%2B%20Classic-B28CFF?style=for-the-badge&labelColor=0F1624" alt="Native + Classic">
   <img src="https://img.shields.io/badge/target-30%20fps%20%C2%B7%20frame%20gen%20off-4CF0AE?style=for-the-badge&labelColor=0F1624" alt="Fidelity 30">
   <img src="https://img.shields.io/badge/platform-Windows%2011%20x64-FFC96E?style=for-the-badge&labelColor=0F1624" alt="Windows 11 x64">
@@ -14,7 +14,7 @@
 <h1 align="center">SUSPICION VI</h1>
 <p align="center"><i>Built to run like it should.</i></p>
 
-**Suspicion VI 3.1.0** is a one-download GTA VI PC port for Windows 11 x64: its own midnight-glass launcher, its
+**Suspicion VI 3.2.0** is a one-download GTA VI PC port for Windows 11 x64: its own midnight-glass launcher, its
 own Native host, and its own branded engine build. Download one zip, extract it, double-click the launcher, press
 **PLAY**. No installer, no separate runtime hunt, no frame generation required for the 30 fps target.
 
@@ -32,11 +32,11 @@ polygons on cars and foliage? The Models page has sliders for that too.
 
 ## Download & run in 60 seconds
 
-**Grab the latest release:** [**SuspicionVI-3.1.0-win-x64.zip**](releases/latest)
-(`1,024,241,074` bytes · SHA-256 `3aa1df0ba0fdca2e03e004a2d5206acd058c7a4f0ab5d81b4b63dda0c63f8dd4`)
+**Grab the latest release:** [**SuspicionVI-3.2.0-win-x64.zip**](releases/latest)
+(`1,024,274,816` bytes · SHA-256 `8f50665b79e15f7f548d4cbb3d23d4802360c2b04aeb3e11d970cebc8fdd0956`)
 
 1. **Download** the zip and **extract** it (for example `D:\SuspicionVI\`). One top-level `SuspicionVI\` folder
-   comes out — 65 files, ~1.54 GB, everything included.
+   comes out — 66 files, ~1.54 GB, everything included (65 payload files plus the `VERSION` installer marker).
 2. **Double-click `SuspicionLauncher.exe`.** No installer. Unsigned build → SmartScreen: **More info → Run anyway**.
 3. **Point it at your game** if it is not at `C:\Games\GTA6` (Home shows `Preflight: ready` when the game exe is found).
 4. **Pick Native or Classic** under **Play Options** on Home. Native is the default for a fresh store (NVIDIA / AMD /
@@ -49,6 +49,27 @@ polygons on cars and foliage? The Models page has sliders for that too.
 runtime, no Visual C++ redistributable, no Streamline / DLSS / FSR / XeSS SDKs to install.
 
 Full walkthrough, troubleshooting table, CLI, store layout and every setting: **[port/suspicion/README.md](port/suspicion/README.md)**.
+
+---
+
+## Updating
+
+Release installs (a folder extracted from the zip, carrying the `VERSION` marker) update themselves in-app:
+
+- **`Check updates`** sits in the top-right of the launcher on every page; **Home** shows an update banner when a
+  newer release exists (`Download` → progress → `Restart & update`).
+- One quiet check per launch, cached for **6 hours** (`SUSPICION_UPDATE_AUTOCHECK=0` disables it; the button always
+  forces a fresh check).
+- The new zip (~1.0 GB) downloads to `%LOCALAPPDATA%\SuspicionVI\updates\` — the store is separate from the install
+  folder. It is verified before anything is replaced: SHA-256 against the release API `digest` **and** the
+  `.sha256` sidecar asset, then every extracted file against `SHA256SUMS.txt`. Hash lines in the release notes are
+  never trusted. There is no Authenticode signing on these builds — verification is TLS plus those SHA-256 hashes.
+- **`Restart & update`** starts a small helper, closes the launcher, swaps the install folder (keeping its name,
+  rolling back on failure), relaunches, and logs to `%LOCALAPPDATA%\SuspicionVI\logs\update.log`. The store
+  (`%LOCALAPPDATA%\SuspicionVI`, with saves/config/mods/cache) and `C:\Games\GTA6` are never touched.
+- Needs ~4 GB free on the install drive. Disabled while the game or Prepare Shaders is running; a read-only or
+  `Program Files` folder falls back to downloading the zip from the [latest release](releases/latest) manually.
+- CLI: `SuspicionLauncher.exe --check-updates [--json]` (exit `10` = update available, `0` = up to date, `1` = failed).
 
 ---
 
@@ -77,6 +98,7 @@ Full walkthrough, troubleshooting table, CLI, store layout and every setting: **
 | **22-page midnight-glass launcher** | Frameless custom-drawn UI — Play, Graphics, Display, NVIDIA, Performance, Boost, Mods, Benchmark, This PC, Saves, Achievements, Storage, Versions, Diagnostics, News, Community, Settings, Controls, Overlay, Options, Presets, plus our **Models** page. |
 | **Models sliders** | Ten real engine keys for car, foliage and surface polygon detail, with 30 fps safe / Showcase / Max polygons blends written to `config\custom.toml`. Lower detail without touching the preset. |
 | **Prepare Shaders** | Classic-only pre-warm of the shader pipeline cache with in-button progress and click-to-cancel. Native prepares shaders automatically during Play. |
+| **In-app updates** | Top-right `Check updates` button and Home banner: checks the latest GitHub release, downloads to the store, verifies SHA-256 + per-file `SHA256SUMS.txt`, then swaps the install folder on restart. Store and game files untouched. |
 | **Play Options** | Native | Classic switch with per-engine Fidelity 30 writes, backups and a fail-closed missing-engine path. No silent fallbacks. |
 | **Music box** | Local files, SoundCloud and Spotify (one-click Connect with bundled public Client ID, or your own dashboard Client ID), mini visualiser, media keys, auto-hush while the game runs. |
 | **Mods, saves, diagnostics** | Drag-and-drop mod install with enable/disable and backups; read-only Saves scanner; read-only Kerosene-compatible host naming; launch preflight; session history; log digest; mod conflict scanner; settings backup/restore. |
@@ -150,6 +172,9 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\port\suspicion\tools\build-suspi
 # Suspicion VI — release ship folder + SHA256SUMS.txt + one-download zip
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\port\suspicion\tools\stage-ship.ps1
 
+# Suspicion VI — publish the release zip + checksums to GitHub via REST (needs GITHUB_TOKEN in env)
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\port\suspicion\tools\update-zip.ps1
+
 # CompatLab VI — build (Release, warnings as errors) and test (102 tests + 10 selftest)
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
@@ -213,4 +238,4 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-public.ps1
   are not part of the source repository.
 - **GTA VI** and all Rockstar Games assets belong to their respective owners. Nothing from the game is included.
 
-<p align="center"><sub>Suspicion VI 3.1.0 · one zip · extract · play · built to run like it should</sub></p>
+<p align="center"><sub>Suspicion VI 3.2.0 · one zip · extract · play · built to run like it should</sub></p>

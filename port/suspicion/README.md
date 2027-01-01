@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><img src="https://img.shields.io/badge/release-v3.1.0-3FE7FF?style=for-the-badge&labelColor=0F1624" alt="Release v3.1.0"></a>
+  <a href="../../releases/latest"><img src="https://img.shields.io/badge/release-v3.2.0-3FE7FF?style=for-the-badge&labelColor=0F1624" alt="Release v3.2.0"></a>
   <a href="../../releases/latest"><img src="https://img.shields.io/badge/download-one--zip%20%C2%B7%20extract%20%C2%B7%20play-6E8BFF?style=for-the-badge&labelColor=0F1624" alt="Download one zip"></a>
   <img src="https://img.shields.io/badge/engine-Native%20%2B%20Classic-B28CFF?style=for-the-badge&labelColor=0F1624" alt="Native + Classic">
   <img src="https://img.shields.io/badge/platform-Windows%2011%20x64-4CF0AE?style=for-the-badge&labelColor=0F1624" alt="Windows 11 x64">
@@ -12,7 +12,7 @@
 
 # Suspicion VI — own launcher + own engine build
 
-**Suspicion VI 3.1.0** is a one-download GTA VI PC compatibility port for Windows 11 x64: its own midnight-glass
+**Suspicion VI 3.2.0** is a one-download GTA VI PC compatibility port for Windows 11 x64: its own midnight-glass
 launcher, its own Native host, and its own branded engine build, tuned around a **Fidelity 30** profile — a locked,
 smooth 30 fps target with **frame generation off** and **DLSS Quality + Ray Reconstruction** still on. It runs
 against your own copy of the game files (`C:\Games\GTA6`, read-only) and ships nothing from the game.
@@ -22,7 +22,7 @@ gitignored and never part of the public source repository):
 
 | File | What it is |
 |---|---|
-| `SuspicionLauncher.exe` | Our launcher. Own C# WinForms/WPF hybrid app (namespace `Suspicion.Launcher`, version 3.1.0, single-file, self-contained win-x64, .NET 10). Does not use, wrap, or call `Suspect-Launcher.exe`. |
+| `SuspicionLauncher.exe` | Our launcher. Own C# WinForms/WPF hybrid app (namespace `Suspicion.Launcher`, version 3.2.0, single-file, self-contained win-x64, .NET 10). Does not use, wrap, or call `Suspect-Launcher.exe`. |
 | `SuspicionNative.exe` | Our Native host: launches the bundled Suspect Native starter, seeds the cache, tees logs and turns Native's fps lines into the launcher's live frame readout. |
 | `SuspicionVI.exe` | Our engine build. Fork of the Suspect engine 3.1.0 (GPL-3.0-or-later, upstream commit `25ca103d`) rebranded **Suspicion VI** (product `SUSPICION`) with our S-mark icon, window title/version resource and bare-launch defaults. Runs the game files in `C:\Games\GTA6`. |
 
@@ -76,8 +76,8 @@ The launcher is a frameless, per-monitor-DPI-aware window (`FormBorderStyle.None
 `game\game_scarlett_master.exe`), and the release zip. Nothing else — no .NET runtime, no Streamline / DLSS / FSR /
 XeSS SDKs, no Visual C++ redistributable, no installer.
 
-1. **Download** `SuspicionVI-3.1.0-win-x64.zip` from the [latest release](../../releases/latest)
-   (and optionally `SuspicionVI-3.1.0-win-x64.zip.sha256` or `SHA256SUMS.txt` to verify it).
+1. **Download** `SuspicionVI-3.2.0-win-x64.zip` from the [latest release](../../releases/latest)
+   (and optionally `SuspicionVI-3.2.0-win-x64.zip.sha256` or `SHA256SUMS.txt` to verify it).
 2. **Extract** the whole zip somewhere you own, for example `D:\SuspicionVI\`. It contains one top-level
    `SuspicionVI\` folder with the launcher, the Native host, the Classic engine and every runtime DLL they need —
    **no GTA VI game files**.
@@ -121,8 +121,9 @@ Classic only — optional: press **Prepare Shaders** before **PLAY** to warm the
 | ![Mods page](docs/media/shot-mods.png) | ![Settings page](docs/media/shot-settings.png) |
 
 Nothing else needs installing, and you still need your own copy of the GTA VI PC game files — they are not in the
-zip. The archive is ~977 MB; the extracted `SuspicionVI\` folder is 65 files / ~1.54 GB (launcher, Native host,
-Classic engine, NVIDIA Classic runtime DLLs and the 43-file Native payload covering NVIDIA / AMD / Intel).
+zip. The archive is ~977 MB; the extracted `SuspicionVI\` folder is 66 files / ~1.54 GB (launcher, Native host,
+Classic engine, NVIDIA Classic runtime DLLs, the 43-file Native payload covering NVIDIA / AMD / Intel, and the
+`VERSION` installer marker the updater reads).
 
 ## Store and migration from CompatLab VI
 
@@ -148,6 +149,9 @@ music\web\music.html, music.js         online-music page assets, copied from the
 music\webview2\                        persistent WebView2 profile (embed cookies + Spotify session)
 music\spotify-token.dat                DPAPI-protected Spotify tokens (CurrentUser; never in tracked files)
 state\progress.json, state\session.json
+state\update-check.json                last update check result + ETag cache (6 h TTL)
+updates\<version>\                     staged update zip + .sha256 + SHA256SUMS.txt + ready.json
+logs\update.log                        update apply log (helper writes here)
 ```
 
 Cache seeding only happens on an empty cache and writes the marker `cache\.Suspicion-seeded.json`. Source
@@ -169,8 +173,54 @@ one-click ID so the effective ID falls back to a saved custom ID, else none; emp
 the browser Spotify sign-in with a deterministic 250 ms stub for tests; `rate-limited`/`limited` return a connected
 but API/SDK-limited account), `SUSPICION_SCAN_DIALOG_PATH` (folder/zip picker seam for the
 Saves scanner).
+Updater: `SUSPICION_UPDATE_DISABLE=1` (disable the updater: button hidden, no startup check; `true`/`yes`/`on`
+also accepted), `SUSPICION_UPDATE_FEED=<http(s) URL | JSON path | off>` (override the release feed for tests;
+`off`/`none`/`0`/`disabled` disables updates like `DISABLE`), `SUSPICION_UPDATE_AUTOCHECK=0` (skip the once-per-launch
+check; `false`/`off` also accepted), `SUSPICION_UPDATE_CHECK_TTL_MIN=<minutes>` (auto-check cache TTL, integer
+0–525600, default 360 = 6 h), `SUSPICION_UPDATE_DIR=<path>` (staging root override, default `<store>\updates`),
+`SUSPICION_UPDATE_NO_RELAUNCH=1` (apply helper does not relaunch the launcher; harness/tests).
 Engine bare launch: `SUSPICION_GAME_DIR`, `SUSPICION_CONFIG`, `SUSPICION_PROGRESS`, `SUSPICION_CONSOLE`.
 Build: `SUSPICION_SOURCE_COMMIT` (embedded source commit string in the engine binary).
+
+## Updating
+
+Release installs update themselves in-app. The updater only activates for a release install — a folder that holds
+`SuspicionLauncher.exe`, `SuspicionVI.exe` and the `VERSION` marker from the release zip; a local
+`build\publish` copy hides the updater completely.
+
+- **Top-right `Check updates` button** (all pages, left of the preset pill). States: `Check updates` → `Checking…`
+  → `Up to date` (briefly, then back to `Check updates`) / `Update <ver>` / `Downloading <pct>%` / `Verifying…` /
+  `Restart to update` / `Restarting…` / `Update failed`. Hidden when the updater is disabled.
+- **Home banner** appears only when there is something to act on: `Update <ver> is available — download <size> GB`
+  (Download / dismiss), live download progress with MB/s and Cancel, `Verifying update <ver>…`,
+  `Update <ver> is ready — restart to install` (Restart & update / dismiss), and `Update failed — <reason>`
+  (Retry / dismiss). The banner pushes the Home content down instead of overlapping it.
+- **Startup check:** one quiet check per launch, cached for 6 hours in `<store>\state\update-check.json`
+  (`SUSPICION_UPDATE_AUTOCHECK=0` disables it; a manual click always queries the feed again). Feed =
+  the GitHub API `releases/latest` feed for the public `suspicion-vi` repository; unauthenticated GitHub allows 60 requests/hour
+  per IP, so an exhausted limit shows `GitHub rate limit reached — try again after <time>.` instead of failing blind.
+- **Download:** the release zip (~1.0 GB, `SuspicionVI-<ver>-win-x64.zip`) streams to
+  `<store>\updates\<version>\` with live progress and Cancel (partial `.part` deleted). Requires ~4 GB free on the
+  install drive; the store needs headroom for the staged zip. `SUSPICION_UPDATE_DIR` overrides the staging root.
+- **Verification before anything is installed:** the zip SHA-256 must match both the release API asset `digest`
+  and the `.sha256` sidecar asset (hash lines in the release notes are never parsed), then the archive is opened
+  safely (single `SuspicionVI\` root, no `..`/rooted/link/extra entries) and every file is compared against
+  `SHA256SUMS.txt`. Any mismatch discards the download and leaves the current install untouched. There is **no
+  Authenticode signing** on these builds — trust is TLS plus these SHA-256 hashes.
+- **Restart & update:** the launcher starts the update helper (`--update-apply`), exits, and the helper waits for
+  it, swaps the install folder (old folder renamed aside, verified folder moved into the same path and folder name,
+  rollback on failure, cleanup on the next start), relaunches the launcher, and removes the staged files. The store
+  (`%LOCALAPPDATA%\SuspicionVI` — saves, config, mods, cache) and `C:\Games\GTA6` are never touched. Log:
+  `%LOCALAPPDATA%\SuspicionVI\logs\update.log`.
+- **Blocked states:** installing is refused while the game, Native session or Prepare Shaders is running
+  (`Close the game first to install the update.`); another launcher or engine running from the install folder must
+  be closed; a read-only install folder shows `This folder is read-only — download the update manually from the
+  release page.` Use the [latest release](../../releases/latest) zip as the manual fallback; extracting it over the
+  existing folder keeps the store.
+- **CLI:** `--check-updates [--json]` is read-only (no store reads/writes, no cache) and exits `0` up to date,
+  `10` update available, `1` check failed/disabled, `2` bad arguments. `--update-download [--json]` stages and
+  verifies the latest release into `<store>\updates\<version>\` and writes `ready.json`; `--update-apply` is the
+  helper entry point the launcher invokes (see below).
 
 ## Using the launcher
 
@@ -519,9 +569,12 @@ SuspicionLauncher.exe --native-runtime-selftest Check Native runtime parent/help
 SuspicionLauncher.exe --sessions [--json]      Print playtime totals and up to the last 10 recorded runs
 SuspicionLauncher.exe --log-digest [--json]    Print counts + top findings for the newest engine log
 SuspicionLauncher.exe --mods-conflicts [--json] List game files claimed by two or more installed mods
+SuspicionLauncher.exe --check-updates [--json] Check GitHub for a newer release (exit 10 = update available)
+SuspicionLauncher.exe --update-download [--json] Download, verify and stage the latest update in the store
+SuspicionLauncher.exe --update-apply --target <dir> [options] Apply a staged update (update helper)
 SuspicionLauncher.exe --list-presets           List built-in presets
 SuspicionLauncher.exe --write-config           Write the selected preset to the store's config\suspect.toml
-SuspicionLauncher.exe --version                Print launcher version (SuspicionLauncher 3.1.0 (Suspicion VI))
+SuspicionLauncher.exe --version                Print launcher version (SuspicionLauncher 3.2.0 (Suspicion VI))
 SuspicionLauncher.exe --help                   Print usage
 
 Options:
@@ -534,7 +587,14 @@ Options:
   --detach             With --play: return right after starting the engine
   --engine-mode <mode> classic (SuspicionVI.exe, NVIDIA only) or native (Suspect Native, NVIDIA/AMD/Intel); run-only
   --frame-gen <on|off> Frame generation 2x (experimental); default off, run-only
-  --json               With --plan / --gpu / --preflight / --sessions / --log-digest / --mods-conflicts: machine-readable output
+  --json               With --plan / --gpu / --preflight / --sessions / --log-digest / --mods-conflicts / --check-updates / --update-download / --update-apply: machine-readable output
+  --target <dir>       With --update-apply: install folder to swap
+  --staged <zip>       With --update-apply: staged update zip (default newest under the store's updates folder)
+  --sums <file>        With --update-apply: SHA256SUMS.txt path (default beside the staged zip)
+  --sha256 <hex>       With --update-apply: expected zip SHA-256 (default sibling ready.json or .sha256)
+  --wait-pid <pid>     With --update-apply: wait for this launcher pid to exit before swapping
+  --relaunch           With --update-apply: start the updated launcher after a successful swap
+  --log <file>         With --update-apply: update.log path (default logs\update.log under the store)
 ```
 
 Example: `.\SuspicionLauncher.exe --play --preset fidelity30`
@@ -545,6 +605,12 @@ always writes the Classic `suspect.toml` (`fg_backend="off"`, no Native writes);
 the Native Fidelity 30 writer (`--frame-gen on` adds 2x). `--plan` never writes Native files.
 
 Read-only queries (`--gpu`, `--list-presets`, `--version`, `--help`) never create the store or run migration.
+`--check-updates` is read-only too: it never touches the store or cache, honors `SUSPICION_UPDATE_FEED`, and exits
+`0` up to date / `10` update available / `1` check failed or disabled / `2` bad arguments. `--update-download`
+stages the latest release into the store's `updates\<version>\` folder (`ready` JSON `state`, exit `0` ready or up to
+date, `1` failed); `--update-apply --target <installDir> [--staged <zip>] [--sums <file>] [--sha256 <hex>]
+[--wait-pid <pid>] [--relaunch] [--log <file>] [--json]` is the helper mode the launcher runs — it swaps a staged,
+verified update into `--target` and never calls the feed.
 
 ### What `--play` / Launch does
 
@@ -572,7 +638,7 @@ upstream CLI unchanged.
 ### In-game keys (engine defaults)
 
 `F9` performance monitor, `F10` engine settings overlay. Overlay headers and the settings menu now read
-**SUSPICION VI** (product `SUSPICION`, edition `VI`), the window title is `Suspicion VI 3.1.0`, and the exe icon
+**SUSPICION VI** (product `SUSPICION`, edition `VI`), the window title is `Suspicion VI 3.2.0`, and the exe icon
 is the S mark. Controls in `fidelity30.toml` use the engine's `vodka` keyboard+mouse preset. Game files in
 `C:\Games\GTA6` are never modified.
 
@@ -740,33 +806,41 @@ Music scenarios set `SUSPICION_MUSIC_HOST=off` and the auth stub so they run off
 
 ## Hashes
 
-Built 2026-12-31 (Suspicion VI 3.1.0). `tools\stage-ship.ps1` copies the runtime allowlist into `port\suspicion\dist\suspicion\`
-(65 files, 1,538.9 MB / 1,613,622,819 bytes — no README, brand art, tools, logs, sources, build output or game
-files), fails on any missing or extra file, writes `dist\SHA256SUMS.txt` beside the ship folder, and packs the
-one-download release zip `dist\SuspicionVI-3.1.0-win-x64.zip` (top-level `SuspicionVI\` folder) with its
-`.sha256` sidecar. Verify the staged files with:
+Built for Suspicion VI 3.2.0. `tools\stage-ship.ps1` copies the runtime allowlist into `port\suspicion\dist\suspicion\`
+(66 files — the 65 payload files plus the generated `VERSION` installer marker — ~1.54 GB; no README, brand art,
+tools, logs, sources, build output or game files), fails on any missing or extra file, writes `VERSION` and
+`dist\SHA256SUMS.txt` beside the ship folder, and packs the one-download release zip
+`dist\SuspicionVI-3.2.0-win-x64.zip` (top-level `SuspicionVI\` folder, 66 entries) with its `.sha256` sidecar.
+The zip is reproducible: fixed entry timestamp (`2027-01-01T00:00:00Z`, overridden by `SOURCE_DATE_EPOCH`) and
+sorted entry order, so staging twice yields the same hash. `tools\update-zip.ps1` regenerates the release body from
+the actual hashes/sizes and uploads the zip, `.sha256` and `SHA256SUMS.txt` via GitHub REST (`GITHUB_TOKEN` from the
+environment only; `-SkipUpload` for a local dry run). Verify the staged files with:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\port\suspicion\SuspicionLauncher.exe,
     .\port\suspicion\SuspicionNative.exe, .\port\suspicion\SuspicionVI.exe,
-    .\port\suspicion\dist\SuspicionVI-3.1.0-win-x64.zip
+    .\port\suspicion\dist\SuspicionVI-3.2.0-win-x64.zip
 ```
 
 | File | Bytes | Built (UTC) | SHA-256 |
 |---|---|---|---|
-| `SuspicionLauncher.exe` | 70,448,069 | 2026-12-31 (3.1.0 release build) | `b199cc6a72fbd63b577d139c0f405bd79d3235d0cb02920b6b3a15fa8058c4f5` |
-| `SuspicionNative.exe` (Native host) | 37,612,892 | 2026-12-31 (3.1.0 release build) | `d169e5ddb173e212abec6dc32017b51957643f3f7a160267c3d0001af761fe70` |
+| `SuspicionLauncher.exe` | 70,481,976 | 2027-01-01 20:32:48 | `c4eb35b3f8c1add310310856129712f402fc2c1660437fec440f3a25165ed85e` |
+| `SuspicionNative.exe` (Native host) | 37,612,899 | 2027-01-01 20:16:53 | `a2e1e23ff15454897f684157bcacb7e43d44bb01dc715009cc991737babf1940` |
 | `SuspicionVI.exe` | 49,100,800 | 2026-12-31 06:11:12 | `bbd6b088fc90782ee1e8cf9bdeaf396c1d846a69972d60e4ce7efc258db749a2` |
 | `suspect-classic.exe` (hardlink alias of `SuspicionVI.exe`) | 49,100,800 | 2026-12-31 06:11:12 | `bbd6b088fc90782ee1e8cf9bdeaf396c1d846a69972d60e4ce7efc258db749a2` |
-| `SuspicionVI-3.1.0-win-x64.zip` (release asset) | 1,024,241,074 | 2026-12-31 (3.1.0 release build) | `3aa1df0ba0fdca2e03e004a2d5206acd058c7a4f0ab5d81b4b63dda0c63f8dd4` |
+| `SuspicionVI-3.2.0-win-x64.zip` (release asset) | 1,024,274,816 | 2027-01-01 20:38:19 | `8f50665b79e15f7f548d4cbb3d23d4802360c2b04aeb3e11d970cebc8fdd0956` |
 
-The 43 bundled `native\` payload files (starter, vendor DLLs, licences) are hashed individually in
-`dist\SHA256SUMS.txt`.
+The 43 bundled `native\` payload files (starter, vendor DLLs, licences) plus every top-level exe, runtime DLL and
+`VERSION` are hashed individually in `dist\SHA256SUMS.txt` (66 lines) — the updater verifies every one of them before
+swapping an install.
 
-Automated suites on this build: CompatLab `scripts\test.ps1` **102/102 tests + 10/10 selftest**; engine UI
-`cargo test -p suspect-ingame-ui` **239 passed, 0 failed, 1 ignored** (the ignored test is the helper spawned by
-`forced_season_environment_overrides_the_calendar`); launcher UI click-test harness `play-options` scenario on
-`SuspicionLauncher.exe` at the hash above **PASS=113, FAIL=0** (updated for the Prepare Shaders button in the
+Automated suites on the 3.2.0 build: updater CLI integration `tools\test-updater.ps1` **PASS=210, FAIL=0**
+(local fixture feeds and file assets, fake install dir, no live GitHub); launcher UI click-test harness `updater`
+scenario on the 3.2.0 `SuspicionLauncher.exe` **PASS=67, FAIL=0** (hidden desktop, 17 shots in `logs\updater-shots\`);
+CompatLab `scripts\test.ps1` **102/102 tests + 10/10
+selftest**; engine UI `cargo test -p suspect-ingame-ui` **239 passed, 0 failed, 1 ignored** (the ignored test is the
+helper spawned by `forced_season_environment_overrides_the_calendar`); launcher UI click-test harness `play-options`
+scenario on the 3.1.0 `SuspicionLauncher.exe` **PASS=113, FAIL=0** (updated for the Prepare Shaders button in the
 Play gutter); fresh-zip extraction was verified end to end (extract → `--plan` on a fresh store defaults to
 Native and provisions an isolated Native root → `--write-config` writes Fidelity 30 → `--preflight` 0 blockers,
 0 warnings). The full `-Scenario all` run is not fully green on this desktop: `controls`, `models`, `extras`,
@@ -827,7 +901,7 @@ shipping changes (the `prepare-shaders` hover-only checks need an interactive cu
 
 ```
 port\suspicion\
-  SuspicionLauncher.exe      our launcher (local build output, gitignored, version 3.1.0)
+  SuspicionLauncher.exe      our launcher (local build output, gitignored, version 3.2.0)
   SuspicionVI.exe            our engine (local build output, gitignored)
   fidelity30.toml            profile source (embedded into the launcher as a resource)
   LICENSE  NOTICE.md         engine licence + upstream credits (in git)
@@ -842,7 +916,9 @@ port\suspicion\
   launcher-src\SuspicionLauncher\   C# source (in git; bin\ and obj\ gitignored)
   engine-src\                engine source fork (in git; target\ gitignored)
   tools\build-suspicion.ps1  rebuild both exes
-  tools\stage-ship.ps1       clean PC-port-only ship copy (dist\suspicion) + SHA256SUMS.txt + release zip
+  tools\stage-ship.ps1       clean PC-port-only ship copy (dist\suspicion) + VERSION + SHA256SUMS.txt + release zip
+  tools\update-zip.ps1       regenerate the release body from real hashes and upload zip/.sha256/SHA256SUMS (GITHUB_TOKEN)
+  tools\test-updater.ps1     offline updater unit/integration tests (local feed + zip fixtures, no network)
   tools\native-payload.txt   exact list of bundled Native payload files (allowlist + build staging manifest)
   tools\run-fidelity30-test.ps1   gameplay test harness
   tools\ui-click-test.ps1    launcher UI click-test harness (incl. models, extras, seasons, scanner, music, preflight, sessions, log-digest, mods-conflicts, settings-backup)

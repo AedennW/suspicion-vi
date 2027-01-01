@@ -13,10 +13,18 @@ internal sealed partial class ShellView
     private System.Windows.Forms.Timer? _prepareCancelTimer;
     private bool _prepareCancelWired;
     private bool _prepareCancelHot;
+    private System.Windows.Forms.Timer? _updateVerifyTimer;
+    private bool _updateVerifyWired;
 
     private void DrawHome(Graphics g, RectangleF c)
     {
         var w = c.Width;
+        // Update banner takes the top strip on Home; the whole page shifts down 52 px below it.
+        if (_app.UpdateBannerVisible)
+        {
+            DrawUpdateBanner(g, new RectangleF(c.X, c.Y, w, 44));
+            c = new RectangleF(c.X, c.Y + 52, c.Width, c.Height - 52);
+        }
         var hero = new RectangleF(c.X, c.Y, w, 322);
         Ui.Card(g, hero, 16, accent: true);
 
@@ -135,6 +143,138 @@ internal sealed partial class ShellView
         DrawHomeProfile(g, new RectangleF(c.X, y0, cw, ch));
         DrawHomeHardware(g, new RectangleF(c.X + cw + 18, y0, cw, ch));
         DrawHomeLog(g, new RectangleF(c.X + 2 * (cw + 18), y0, cw, ch));
+    }
+
+    /// <summary>Home banner for the in-app updater. Visible states are gated by UpdateBannerVisible.</summary>
+    private void DrawUpdateBanner(Graphics g, RectangleF br)
+    {
+        var st = _app.UpdateState;
+        var latest = _app.UpdateLatestVersion;
+        var accent = st switch
+        {
+            UpdateState.Ready => Brand.Green,
+            UpdateState.Failed => Brand.Rose,
+            _ => Brand.Cyan,
+        };
+        string text;
+        switch (st)
+        {
+            case UpdateState.Available:
+                text = FormattableString.Invariant($"Update {latest} is available — download {(_app.UpdateBytesTotal > 0 ? _app.UpdateBytesTotal / 1073741824.0 : 0d):0.0} GB");
+                break;
+            case UpdateState.Downloading:
+                if (_app.UpdateBytesTotal > 0 && _app.UpdateProgress >= 0d)
+                {
+                    var speed = _app.UpdateBytesPerSecond > 0d
+                        ? FormattableString.Invariant($", {_app.UpdateBytesPerSecond / 1048576.0:0.0} MB/s")
+                        : string.Empty;
+                    text = FormattableString.Invariant($"Downloading update {latest} — {(int)Math.Round(_app.UpdateProgress * 100d)}% ({_app.UpdateBytesReceived / 1048576.0:0} / {_app.UpdateBytesTotal / 1048576.0:0} MB{speed})");
+                }
+                else
+                {
+                    text = $"Downloading update {latest}…";
+                }
+                break;
+            case UpdateState.Verifying:
+                text = $"Verifying update {latest}…";
+                break;
+            case UpdateState.Ready:
+                text = $"Update {latest} is ready — restart to install";
+                break;
+            case UpdateState.Failed:
+                text = $"Update failed — {_app.UpdateMessage}";
+                break;
+            default:
+                return;
+        }
+        if (text.Length == 0)
+            return;
+
+        Ui.FillRound(g, br, 10, Brand.Alpha(Brand.Raised, 0.94f));
+        Ui.StrokeRound(g, br, 10, Brand.Alpha(accent, 0.45f), 1f);
+        Ui.FillRound(g, new RectangleF(br.X + 10, br.Y + 8, 3, 28), 1.5f, Brand.Alpha(accent, 0.9f));
+        Typo.Draw(g, Fit(g, text, 11.5f, br.Width - 204, FontStyle.Bold), br.X + 16, br.Y + 14, Typo.Font(11.5f, FontStyle.Bold), Brand.Text);
+
+        string? actionLabel = null;
+        Action? action = null;
+        var primary = false;
+        switch (st)
+        {
+            case UpdateState.Available:
+                actionLabel = "Download";
+                action = () => _app.StartUpdateDownload();
+                break;
+            case UpdateState.Downloading:
+                actionLabel = "Cancel";
+                action = () => _app.CancelUpdateDownload();
+                break;
+            case UpdateState.Ready:
+                actionLabel = "Restart & update";
+                primary = true;
+                action = () => _app.InstallUpdateAndRestart();
+                break;
+            case UpdateState.Failed:
+                actionLabel = "Retry";
+                action = () => _ = _app.CheckForUpdatesAsync(true);
+                break;
+        }
+        if (actionLabel is not null)
+        {
+            var act = new RectangleF(br.Right - 12 - 124, br.Y + 8, 124, 28);
+            Button(g, "home:update-action", act, actionLabel, primary ? "primary" : "outline", null, true, action, 10.5f);
+            if (st is UpdateState.Available or UpdateState.Ready or UpdateState.Failed)
+            {
+                var xRect = new RectangleF(act.X - 8 - 28, br.Y + 8, 28, 28);
+                Button(g, "home:update-dismiss", xRect, "×", "ghost", null, true, () => _app.DismissUpdateBanner(), 12f);
+            }
+        }
+
+        if (st is UpdateState.Downloading or UpdateState.Verifying)
+        {
+            if (st == UpdateState.Verifying)
+                EnsureUpdateVerifyWatch();
+            var saved = g.Save();
+            using (var clip = Ui.Round(br, 10))
+            {
+                g.SetClip(clip, CombineMode.Intersect);
+                var track = new RectangleF(br.X + 1, br.Bottom - 5, br.Width - 2, 3);
+                Ui.FillRound(g, track, 1.5f, Brand.Alpha(Brand.LineSoft, 0.8f));
+                var progress = st == UpdateState.Verifying ? -1d : _app.UpdateProgress;
+                if (progress >= 0d)
+                {
+                    var fillW = (br.Width - 2) * (float)Math.Clamp(progress, 0d, 1d);
+                    if (fillW > 0f)
+                        Ui.FillRound(g, new RectangleF(track.X, track.Y, fillW, track.Height), 1.5f, Brand.Alpha(accent, 0.9f));
+                }
+                else
+                {
+                    var sweep = (float)((PaintClock.Elapsed.TotalSeconds * 0.55) % 1.0);
+                    Ui.FillRound(g, new RectangleF(br.X + 1 + sweep * (br.Width - 58), track.Y, 56, track.Height), 1.5f, Brand.Alpha(accent, 0.9f));
+                }
+            }
+            g.Restore(saved);
+        }
+    }
+
+    // Drives the indeterminate verifying sweep: page bitmaps are cached, so the page must be re-rendered per frame.
+    private void EnsureUpdateVerifyWatch()
+    {
+        _updateVerifyTimer ??= new System.Windows.Forms.Timer { Interval = 33 };
+        if (!_updateVerifyWired)
+        {
+            _updateVerifyWired = true;
+            _updateVerifyTimer.Tick += (_, _) =>
+            {
+                if (IsDisposed || !IsHandleCreated || _app.UpdateState != UpdateState.Verifying)
+                {
+                    _updateVerifyTimer!.Stop();
+                    return;
+                }
+                Refresh();
+            };
+        }
+        if (!_updateVerifyTimer.Enabled)
+            _updateVerifyTimer.Start();
     }
 
     private static string FormatCap(int cap) => cap <= 0 ? "uncapped" : $"{cap} fps";

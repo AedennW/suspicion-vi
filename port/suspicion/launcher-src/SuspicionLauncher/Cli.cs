@@ -36,6 +36,10 @@ public static class Cli
         public bool LogDigest;
         public bool ModsConflicts;
         public bool NativeRuntimeSelftest;
+        public bool CheckUpdates;
+        public bool UpdateDownload;
+        public bool UpdateApply;
+        public bool Relaunch;
         public bool Json;
         public bool Detach;
         public bool NoSeedCache;
@@ -46,6 +50,12 @@ public static class Cli
         public string? Store;
         public string? EngineMode;
         public string? FrameGen;
+        public string? Target;
+        public string? Staged;
+        public string? Sums;
+        public string? Sha256;
+        public string? WaitPid;
+        public string? Log;
     }
 
     public static async Task<int> Run(string[] args)
@@ -84,6 +94,16 @@ public static class Cli
                 case "--log-digest": opt.LogDigest = true; break;
                 case "--mods-conflicts": opt.ModsConflicts = true; break;
                 case "--native-runtime-selftest": opt.NativeRuntimeSelftest = true; break;
+                case "--check-updates": opt.CheckUpdates = true; break;
+                case "--update-download": opt.UpdateDownload = true; break;
+                case "--update-apply": opt.UpdateApply = true; break;
+                case "--target": opt.Target = Next(a); break;
+                case "--staged": opt.Staged = Next(a); break;
+                case "--sums": opt.Sums = Next(a); break;
+                case "--sha256": opt.Sha256 = Next(a); break;
+                case "--wait-pid": opt.WaitPid = Next(a); break;
+                case "--relaunch": opt.Relaunch = true; break;
+                case "--log": opt.Log = Next(a); break;
                 case "--json": opt.Json = true; break;
                 case "--detach": opt.Detach = true; break;
                 case "--no-seed-cache": opt.NoSeedCache = true; break;
@@ -114,6 +134,27 @@ public static class Cli
                 return 0;
             }
 
+            if (opt.CheckUpdates)
+                return await RunCheckUpdatesAsync(opt.Json).ConfigureAwait(false);
+
+            if (opt.UpdateApply)
+            {
+                int waitPid = 0;
+                if (!string.IsNullOrWhiteSpace(opt.WaitPid) &&
+                    (!int.TryParse(opt.WaitPid, NumberStyles.Integer, CultureInfo.InvariantCulture, out waitPid) || waitPid < 0))
+                {
+                    Console.Error.WriteLine("error: --wait-pid must be a non-negative integer");
+                    return 2;
+                }
+                if (string.IsNullOrWhiteSpace(opt.Target))
+                {
+                    Console.Error.WriteLine("error: --update-apply needs --target <installDir>");
+                    return 2;
+                }
+                var applyPaths = LauncherPaths.Create(opt.Store);
+                return RunUpdateApply(applyPaths, opt, waitPid);
+            }
+
             // Read-only queries never touch the store (no directory creation, no legacy migration).
             if (opt.Gpu)
             {
@@ -135,6 +176,9 @@ public static class Cli
                 return NativeRuntimeSelfTest.Run();
 
             var paths = LauncherPaths.Create(opt.Store);
+
+            if (opt.UpdateDownload)
+                return await RunUpdateDownloadAsync(paths, opt.Json).ConfigureAwait(false);
 
             if (opt.ModsConflicts)
             {
@@ -306,6 +350,294 @@ public static class Cli
         }
     }
 
+    private sealed class UpdateCheckJson
+    {
+        public string Current { get; set; } = string.Empty;
+        public string? Latest { get; set; }
+        public bool Available { get; set; }
+        public string Tag { get; set; } = string.Empty;
+        public string Asset { get; set; } = string.Empty;
+        public long Size { get; set; }
+        public string Sha256 { get; set; } = string.Empty;
+        public string Message { get; set; } = string.Empty;
+    }
+
+    private sealed class UpdateDownloadJson
+    {
+        public string State { get; set; } = string.Empty;
+        public string Version { get; set; } = string.Empty;
+        public string Zip { get; set; } = string.Empty;
+        public string Sha256 { get; set; } = string.Empty;
+        public string Message { get; set; } = string.Empty;
+    }
+
+    private sealed class UpdateApplyJson
+    {
+        public bool Ok { get; set; }
+        public string Target { get; set; } = string.Empty;
+        public string Message { get; set; } = string.Empty;
+    }
+
+    private static async Task<int> RunCheckUpdatesAsync(bool json)
+    {
+        // --check-updates is read-only: no store access, no cache, compared against the compiled-in version.
+        var current = Brand.Version;
+        UpdateCheck check;
+        try
+        {
+            check = await Updater.CheckAsync(current, null, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or JsonException or HttpRequestException or FormatException or NotSupportedException or ArgumentException or OperationCanceledException)
+        {
+            check = new UpdateCheck(false, false, null, UpdateState.Failed, ex.Message, null);
+        }
+        if (!check.Ok || check.Info is null)
+        {
+            var msg = string.IsNullOrWhiteSpace(check.Message) ? "Update check failed." : check.Message;
+            if (json)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new UpdateCheckJson
+                {
+                    Current = current,
+                    Latest = null,
+                    Available = false,
+                    Tag = string.Empty,
+                    Asset = string.Empty,
+                    Size = 0,
+                    Sha256 = string.Empty,
+                    Message = msg,
+                }, LauncherJson.Camel));
+            }
+            else
+            {
+                Console.Error.WriteLine($"error: {msg}");
+            }
+            return 1;
+        }
+        var info = check.Info;
+        if (json)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new UpdateCheckJson
+            {
+                Current = current,
+                Latest = info.Version,
+                Available = check.Available,
+                Tag = info.Tag,
+                Asset = info.Zip.Name,
+                Size = info.Zip.Size,
+                Sha256 = info.Sha256,
+                Message = check.Message,
+            }, LauncherJson.Camel));
+        }
+        else if (check.Available)
+        {
+            Console.WriteLine($"current {current} / latest {info.Version} / update available ({info.Zip.Name}, {info.Zip.Size} bytes)");
+        }
+        else
+        {
+            Console.WriteLine($"up to date ({current})");
+        }
+        return check.Available ? 10 : 0;
+    }
+
+    private static async Task<int> RunUpdateDownloadAsync(LauncherPaths paths, bool json)
+    {
+        var current = Updater.CurrentVersion();
+        var state = "failed";
+        var version = current;
+        var zip = string.Empty;
+        var sha = string.Empty;
+        var message = string.Empty;
+        var exit = 1;
+        try
+        {
+            var cache = Updater.ReadCache(paths);
+            var check = await Updater.CheckAsync(current, cache, CancellationToken.None).ConfigureAwait(false);
+            if (!check.Ok || check.Info is null)
+            {
+                message = string.IsNullOrWhiteSpace(check.Message) ? "Update check failed." : check.Message;
+            }
+            else
+            {
+                var info = check.Info;
+                Updater.WriteCache(paths, new UpdateCacheEntry(check.ETag, DateTime.UtcNow, info));
+                if (!check.Available)
+                {
+                    state = "uptodate";
+                    version = current;
+                    message = $"You're on the latest version ({current}).";
+                    exit = 0;
+                }
+                else
+                {
+                    version = info.Version;
+                    var zipPath = Updater.StageZipPath(paths, info.Version);
+                    var stageDir = Path.GetDirectoryName(zipPath)!;
+                    Directory.CreateDirectory(stageDir);
+
+                    var shaText = await Updater.DownloadTextAsync(info.ShaAsset, Updater.ShaCapBytes, CancellationToken.None).ConfigureAwait(false);
+                    var hex = Updater.ReadSha256Asset(shaText);
+                    if (!string.Equals(hex, info.Sha256, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Update checksums disagree — skipped.");
+                    var sumsText = await Updater.DownloadTextAsync(info.SumsAsset, Updater.SumsCapBytes, CancellationToken.None).ConfigureAwait(false);
+                    var sumsPath = Path.Combine(stageDir, "SHA256SUMS.txt");
+                    var shaName = Path.GetFileName(info.ShaAsset.Name);
+                    if (string.IsNullOrWhiteSpace(shaName) || shaName.IndexOfAny(['/', '\\']) >= 0 || shaName.Contains("..", StringComparison.Ordinal))
+                        shaName = info.Zip.Name + ".sha256";
+                    var shaAssetPath = Path.Combine(stageDir, shaName);
+                    File.WriteAllText(sumsPath, sumsText, new System.Text.UTF8Encoding(false));
+                    File.WriteAllText(shaAssetPath, shaText, new System.Text.UTF8Encoding(false));
+
+                    await Updater.DownloadAsync(info, zipPath, null, CancellationToken.None).ConfigureAwait(false);
+                    if (!await Updater.VerifySha256Async(zipPath, info.Sha256, CancellationToken.None).ConfigureAwait(false))
+                    {
+                        Updater.TryDeleteFile(zipPath);
+                        throw new InvalidOperationException("Update file failed verification — discarded.");
+                    }
+                    Updater.WriteReady(paths, info, sumsPath, shaAssetPath);
+                    state = "ready";
+                    zip = zipPath;
+                    sha = info.Sha256;
+                    message = $"Update {info.Version} is ready — restart to install.";
+                    exit = 0;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or HttpRequestException or JsonException or FormatException or NotSupportedException or ArgumentException or OperationCanceledException)
+        {
+            state = "failed";
+            message = string.IsNullOrWhiteSpace(ex.Message) ? "Update failed." : ex.Message;
+            exit = 1;
+        }
+        if (json)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new UpdateDownloadJson
+            {
+                State = state,
+                Version = version,
+                Zip = zip,
+                Sha256 = sha,
+                Message = message,
+            }, LauncherJson.Camel));
+        }
+        else if (state == "ready")
+        {
+            Console.WriteLine($"ready {version} -> {zip}");
+        }
+        else if (state == "uptodate")
+        {
+            Console.WriteLine($"up to date ({current})");
+        }
+        else
+        {
+            Console.Error.WriteLine($"error: {message}");
+        }
+        return exit;
+    }
+
+    private static string? NewestStagedZip(LauncherPaths paths)
+    {
+        try
+        {
+            var updates = Updater.UpdatesDir(paths);
+            if (!Directory.Exists(updates))
+                return null;
+            string? best = null;
+            string? bestVersion = null;
+            foreach (var dir in Directory.GetDirectories(updates))
+            {
+                var ver = Path.GetFileName(dir);
+                try
+                {
+                    if (Updater.CompareVersions(ver, "0.0.0") < 0)
+                        continue;
+                }
+                catch (FormatException)
+                {
+                    continue;
+                }
+                var candidate = Path.Combine(dir, $"SuspicionVI-{ver}-win-x64.zip");
+                if (!File.Exists(candidate))
+                    continue;
+                if (bestVersion is null || Updater.CompareVersions(ver, bestVersion) > 0)
+                {
+                    bestVersion = ver;
+                    best = candidate;
+                }
+            }
+            return best;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    private static int RunUpdateApply(LauncherPaths paths, Options opt, int waitPid)
+    {
+        var target = opt.Target ?? string.Empty;
+        string? staged;
+        string sums;
+        string logPath;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(opt.Staged))
+                staged = Path.GetFullPath(opt.Staged);
+            else
+                staged = NewestStagedZip(paths);
+            if (string.IsNullOrWhiteSpace(staged) || !File.Exists(staged))
+            {
+                const string missing = "staged update was not found";
+                if (opt.Json)
+                    Console.WriteLine(JsonSerializer.Serialize(new UpdateApplyJson { Ok = false, Target = target, Message = missing }, LauncherJson.Camel));
+                else
+                    Console.Error.WriteLine($"error: {missing}");
+                return 1;
+            }
+            sums = string.IsNullOrWhiteSpace(opt.Sums)
+                ? Path.Combine(Path.GetDirectoryName(staged)!, "SHA256SUMS.txt")
+                : Path.GetFullPath(opt.Sums);
+            logPath = string.IsNullOrWhiteSpace(opt.Log)
+                ? Path.Combine(paths.LogsDir, "update.log")
+                : Path.GetFullPath(opt.Log);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            var msg = "invalid path: " + ex.Message;
+            if (opt.Json)
+                Console.WriteLine(JsonSerializer.Serialize(new UpdateApplyJson { Ok = false, Target = target, Message = msg }, LauncherJson.Camel));
+            else
+                Console.Error.WriteLine($"error: {msg}");
+            return 2;
+        }
+        if (!File.Exists(sums))
+        {
+            const string missing = "SHA256SUMS.txt was not found";
+            if (opt.Json)
+                Console.WriteLine(JsonSerializer.Serialize(new UpdateApplyJson { Ok = false, Target = target, Message = missing }, LauncherJson.Camel));
+            else
+                Console.Error.WriteLine($"error: {missing}");
+            return 1;
+        }
+        var code = Updater.Apply(staged, sums, target, waitPid, opt.Relaunch, logPath, noRelaunch: false, expectedSha: opt.Sha256);
+        if (code == 0)
+        {
+            if (opt.Json)
+                Console.WriteLine(JsonSerializer.Serialize(new UpdateApplyJson { Ok = true, Target = target, Message = "applied" }, LauncherJson.Camel));
+            else
+                Console.WriteLine($"applied to {target}");
+        }
+        else
+        {
+            var msg = string.IsNullOrWhiteSpace(Updater.LastApplyMessage) ? "update failed" : Updater.LastApplyMessage;
+            if (opt.Json)
+                Console.WriteLine(JsonSerializer.Serialize(new UpdateApplyJson { Ok = false, Target = target, Message = msg }, LauncherJson.Camel));
+            else
+                Console.Error.WriteLine($"error: {msg}");
+        }
+        return code;
+    }
+
     private static string FormatHardware(HardwareReport r) => string.Join(Environment.NewLine, new[]
     {
         $"OS        : {r.Os} ({r.OsVersion})",
@@ -334,6 +666,9 @@ public static class Cli
               SuspicionLauncher.exe --log-digest [--json] Print counts + top findings for the newest log
               SuspicionLauncher.exe --mods-conflicts [--json]  List files claimed by two or more mods
               SuspicionLauncher.exe --native-runtime-selftest  Check Native runtime parent/helper matching (upstream tuples)
+              SuspicionLauncher.exe --check-updates [--json]  Check GitHub for a newer release (exit 10 = update available)
+              SuspicionLauncher.exe --update-download [--json] Download, verify and stage the latest update in the store
+              SuspicionLauncher.exe --update-apply --target <dir> [options]  Apply a staged update (update helper)
               SuspicionLauncher.exe --list-presets      List built-in presets
               SuspicionLauncher.exe --write-config      Write the selected preset to %LOCALAPPDATA%\SuspicionVI\config\suspect.toml
               SuspicionLauncher.exe --version           Print launcher version
@@ -348,10 +683,17 @@ public static class Cli
               --no-seed-cache       Do not copy the existing reference shader cache on first run
               --no-mods             Start with SUSPECT_NO_MODS=1 and no mods folder
               --detach              With --play: return after starting the engine
-              --json                With --plan/--gpu/--preflight/--sessions/--log-digest/--mods-conflicts: machine-readable output
+              --json                With --plan/--gpu/--preflight/--sessions/--log-digest/--mods-conflicts/--check-updates/--update-download/--update-apply: machine-readable output
+              --target <dir>        With --update-apply: install folder to swap
+              --staged <zip>        With --update-apply: staged update zip (default newest under the store's updates folder)
+              --sums <file>         With --update-apply: SHA256SUMS.txt path (default beside the staged zip)
+              --sha256 <hex>        With --update-apply: expected zip SHA-256 (default sibling ready.json or .sha256)
+              --wait-pid <pid>      With --update-apply: wait for this launcher pid to exit before swapping
+              --relaunch            With --update-apply: start the updated launcher after a successful swap
+              --log <file>          With --update-apply: update.log path (default logs\update.log under the store)
 
             Store (%LOCALAPPDATA%\SuspicionVI):
-              config\suspect.toml, config\launcher.json, cache\, native-cache\, data\, logs\, mods\, screenshots\, reports\, state\
+              config\suspect.toml, config\launcher.json, cache\, native-cache\, data\, logs\, mods\, screenshots\, reports\, state\, updates\
 
             Engines (both run Fidelity 30, 30 fps cap, frame generation off by default):
               Classic  our SuspicionVI.exe fork (NVIDIA only), config fidelity30.toml, F10 overlay

@@ -121,6 +121,7 @@ private bool _nativeHost;
         Music.Failed += message => Notify(message, 5);
         SessionStats = SessionLog.Summarize(Paths);
         RefreshPreflight();
+        InitUpdater();
         SettingsBackupStatus = NewestSettingsBackup() is { } latest ? $"Latest backup: {Path.GetFileName(latest)}" : "No backups yet.";
 
         _animTimer.Tick += (_, _) =>
@@ -177,6 +178,8 @@ private bool _nativeHost;
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        // Cancels an in-flight update check/download quietly; an apply already handed to the helper is left alone.
+        OnUpdaterClosing();
         // Closing kills any in-flight precompile child tree before the window exits (quiet cancel, no status repaint).
         _prepareCanceledByClose = true;
         CancelPrepareShaders();

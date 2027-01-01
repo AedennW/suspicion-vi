@@ -27,6 +27,26 @@ if ($OutDir -eq $rootFull -or -not $OutDir.StartsWith($distRoot + '\', [StringCo
     throw "Ship folder must live under $distRoot (got $OutDir)"
 }
 
+# Version comes from Brand.cs (single source of truth); release builds assert the csproj and
+# staged VERSION agree so the updater's VERSION marker can never drift from the binary.
+$brandPath = Join-Path $root 'launcher-src\SuspicionLauncher\Brand.cs'
+$brandText = Get-Content -LiteralPath $brandPath -Raw
+$vm = [regex]::Match($brandText, 'public\s+const\s+string\s+Version\s*=\s*"([^"]+)"')
+if (-not $vm.Success) { throw "Could not read Brand.Version from $brandPath" }
+$version = $vm.Groups[1].Value
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Brand.Version is not x.y.z: '$version'" }
+foreach ($projRel in @('launcher-src\SuspicionLauncher\SuspicionLauncher.csproj', 'launcher-src\SuspicionNative\SuspicionNative.csproj')) {
+    $projPath = Join-Path $root $projRel
+    $projText = Get-Content -LiteralPath $projPath -Raw
+    foreach ($tag in @('Version', 'AssemblyVersion', 'FileVersion')) {
+        $pm = [regex]::Match($projText, "<$tag>([^<]+)</$tag>")
+        $wantValue = if ($tag -eq 'Version') { $version } else { "$version.0" }
+        if (-not $pm.Success -or $pm.Groups[1].Value.Trim() -ne $wantValue) {
+            throw "$projRel <$tag> is '$($pm.Groups[1].Value)' but Brand.Version is $version (expected $wantValue)"
+        }
+    }
+}
+
 $topFiles = @(
     'SuspicionLauncher.exe',
     'SuspicionNative.exe',
@@ -36,6 +56,7 @@ $topFiles = @(
     'NOTICE.md',
     'NOTICE-SUSPICION.md'
 )
+$generatedTop = @('VERSION')
 $alias = 'suspect-classic.exe'
 $runtimeFiles = @(
     'dlss\nvngx_dlss.dll',
@@ -59,7 +80,7 @@ $runtimeFiles = @(
 $payloadManifest = Join-Path $PSScriptRoot 'native-payload.txt'
 $nativePayload = @(Get-Content -LiteralPath $payloadManifest | Where-Object { $_.Trim().Length -gt 0 } | ForEach-Object { 'native\' + $_.Trim() })
 if ($nativePayload.Count -eq 0) { throw "Native payload manifest is empty: $payloadManifest" }
-$expected = @($topFiles) + $alias + $runtimeFiles + $nativePayload
+$expected = @($topFiles) + $generatedTop + $alias + $runtimeFiles + $nativePayload
 
 # 1. Every source must exist before the ship folder is touched.
 $missing = New-Object System.Collections.Generic.List[string]
@@ -78,6 +99,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 foreach ($rel in $topFiles) {
     Copy-Item -LiteralPath (Join-Path $root $rel) -Destination (Join-Path $OutDir $rel) -Force
 }
+[IO.File]::WriteAllText((Join-Path $OutDir 'VERSION'), ($version + "`n"), [Text.Encoding]::ASCII)
 $aliasPath = Join-Path $OutDir $alias
 try {
     New-Item -ItemType HardLink -Path $aliasPath -Target (Join-Path $OutDir 'SuspicionVI.exe') -ErrorAction Stop | Out-Null
@@ -132,11 +154,18 @@ Write-Output 'ship staging OK'
 
 # 6. One-download zip: top-level SuspicionVI\ folder holding the allowlisted ship folder byte for byte.
 if (-not $SkipZip) {
-    if (-not $ZipPath) { $ZipPath = Join-Path (Split-Path -Parent $OutDir) 'SuspicionVI-3.1.0-win-x64.zip' }
+    if (-not $ZipPath) { $ZipPath = Join-Path (Split-Path -Parent $OutDir) ("SuspicionVI-$version-win-x64.zip") }
     $ZipPath = [IO.Path]::GetFullPath($ZipPath)
     $distDir = Split-Path -Parent $ZipPath
     if (-not (Test-Path -LiteralPath $distDir)) { New-Item -ItemType Directory -Force -Path $distDir | Out-Null }
     if (Test-Path -LiteralPath $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
+    # Reproducible archive: fixed entry timestamp (SOURCE_DATE_EPOCH override) and sorted entry order,
+    # so staging the same files twice yields the same zip hash and the release body cannot go stale.
+    $entryTime = [DateTimeOffset]::Parse('2027-01-01T00:00:00Z', [Globalization.CultureInfo]::InvariantCulture)
+    if ($env:SOURCE_DATE_EPOCH) {
+        $epochSeconds = [long]$env:SOURCE_DATE_EPOCH
+        $entryTime = [DateTimeOffset]::FromUnixTimeSeconds($epochSeconds)
+    }
     Add-Type -AssemblyName System.IO.Compression | Out-Null
     $fs = [IO.File]::Open($ZipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     try {
@@ -146,7 +175,7 @@ if (-not $SkipZip) {
                 $srcFull = Join-Path $OutDir $rel
                 $entryName = 'SuspicionVI/' + ($rel -replace '\\', '/')
                 $entry = $archive.CreateEntry($entryName, [System.IO.Compression.CompressionLevel]::Optimal)
-                $entry.LastWriteTime = [DateTimeOffset]::Now
+                $entry.LastWriteTime = $entryTime
                 $inStream = [IO.File]::OpenRead($srcFull)
                 try {
                     $outStream = $entry.Open()

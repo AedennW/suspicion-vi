@@ -581,7 +581,8 @@ internal sealed partial class ShellView : Control
     {
         var key = string.Join("|", size.Width, size.Height, _dpi.ToString("0.###"), Page,
             _app.StatusText, _app.IsRunning, _app.Busy, _app.Maximized, _app.Settings.Callsign, _app.Paths.Root,
-            _season, _app.Settings.SeasonalFx);
+            _season, _app.Settings.SeasonalFx, _app.UpdateState, _app.UpdateLatestVersion,
+            _app.UpdateState == UpdateState.Downloading ? (int)Math.Round(Math.Max(0d, Math.Min(1d, _app.UpdateProgress)) * 100) : -1);
         if (_chromeBmp is not null && _chromeSize == size && _chromeKey == key)
             return;
         if (_chromeBmp is null || _chromeSize != size)
@@ -745,6 +746,15 @@ internal sealed partial class ShellView : Control
             var isNav = id.StartsWith("nav:", StringComparison.Ordinal) || id.StartsWith("sub:", StringComparison.Ordinal);
             var isToggle = id.StartsWith("tg:", StringComparison.Ordinal) || id.StartsWith("seg:", StringComparison.Ordinal);
             var isBig = r.Width >= 150f && r.Height >= 38f;
+            if (id == "top:check-updates")
+            {
+                // Cached chrome already holds the base pill; lift fill 0.10 -> ~0.16 and border ~0.38 -> ~0.68 over it.
+                var spec = UpdateButtonSpec();
+                var col = spec.Color;
+                Ui.FillRound(g, r, 13, Brand.Alpha(col, 0.06f * a + (pressed ? 0.04f : 0f)));
+                Ui.StrokeRound(g, r, 13, Brand.Alpha(col, 0.48f * a), 1f);
+                continue;
+            }
             if (isBig)
             {
                 // Hero / wide buttons: soft sheen, a travelling specular band and an aurora rim.
@@ -1091,9 +1101,27 @@ internal sealed partial class ShellView : Control
         var presetText = _app.CustomActive ? "CUSTOM TOML" : _app.CurrentPreset.Name.Split(" - ")[0].ToUpperInvariant();
         var prW = Ui.PillWidth(g, presetText, 9f, 11f);
         var px = bx - prW;
+
+        // updater pill sits left of the preset pill; hidden entirely when the updater is disabled
+        if (_app.UpdateState != UpdateState.Disabled)
+        {
+            var spec = UpdateButtonSpec();
+            var uBtn = new RectangleF(px - 8 - 132, 18, 132, 26);
+            var dim = spec.Actionable ? 1f : 0.5f;
+            var glow = spec.Actionable ? Glow("top:check-updates") : 0f;
+            var uCol = spec.Color;
+            Ui.FillRound(g, uBtn, 13, Brand.Alpha(uCol, (0.10f + 0.06f * glow) * dim));
+            Ui.StrokeRound(g, uBtn, 13, Brand.Alpha(uCol, (spec.Actionable ? 0.38f + 0.30f * glow : 0.26f) * dim), 1f);
+            var uLabel = Fit(g, spec.Label, 9.5f, 116, FontStyle.Bold);
+            Typo.DrawCentered(g, uLabel, uBtn.X + uBtn.Width / 2f, uBtn.Y + uBtn.Height / 2f, Typo.Font(9.5f, FontStyle.Bold), Brand.Alpha(Brand.Mix(uCol, Brand.Text, 0.35f), dim));
+            if (spec.Actionable && spec.OnClick is not null)
+                Hit("top:check-updates", uBtn, spec.OnClick);
+        }
+
         var presetTint = seasonal ? topAccent2 : Brand.Lavender;
         Ui.Pill(g, px, 18, presetText, _app.CustomActive ? Brand.Amber : Brand.Alpha(presetTint, 0.95f), Brand.Alpha(presetTint, 0.12f), 9f, 11f, 26f);
-        bx = px - 8;
+        // status pill sits left of the preset pill; when the updater pill is visible it shifts further left by 8 px.
+        bx = _app.UpdateState != UpdateState.Disabled ? px - 8 - 132 - 8 : px - 8;
         var stText = _app.Busy ? "WORKING" : _app.IsRunning ? "RUNNING" : "READY";
         var stColor = _app.Busy ? Brand.Amber : _app.IsRunning ? Brand.Green : Brand.Cyan;
         var stW = Ui.PillWidth(g, stText, 9f, 11f, dot: true);
@@ -1103,6 +1131,38 @@ internal sealed partial class ShellView : Control
         var line = new RectangleF(SidebarW, TopH - 1, w - SidebarW, 1f);
         using (var lb = Ui.ClampedBrush(line, [Brand.Alpha(Brand.Line, 0f), Brand.Line, Brand.Alpha(Brand.Line, 0f)], [0f, 0.4f, 1f], 0f))
             g.FillRectangle(lb, line);
+    }
+
+    /// <summary>Top-bar updater pill model: label, colour, actionable flag and click handler for the current state.</summary>
+    private (string Label, Color Color, bool Actionable, Action? OnClick) UpdateButtonSpec()
+    {
+        var accent = _app.Settings.SeasonalFx ? Brand.SeasonAccent(_season) : Brand.Cyan;
+        var latest = _app.UpdateLatestVersion;
+        switch (_app.UpdateState)
+        {
+            case UpdateState.Idle:
+                return ("Check updates", Brand.Text2, true, () => _ = _app.CheckForUpdatesAsync(true));
+            case UpdateState.Checking:
+                return ("Checking…", Brand.Text3, false, null);
+            case UpdateState.UpToDate:
+                return ("Up to date", Brand.Green, false, null);
+            case UpdateState.Available:
+                return ($"Update {latest}", accent, true, () => _app.StartUpdateDownload());
+            case UpdateState.Downloading:
+                return (_app.UpdateProgress >= 0d
+                    ? $"Downloading {(int)Math.Round(_app.UpdateProgress * 100d)}%"
+                    : "Downloading…", accent, false, null);
+            case UpdateState.Verifying:
+                return ("Verifying…", accent, false, null);
+            case UpdateState.Ready:
+                return ("Restart to update", Brand.Green, true, () => _app.InstallUpdateAndRestart());
+            case UpdateState.Installing:
+                return ("Restarting…", Brand.Text3, false, null);
+            case UpdateState.Failed:
+                return ("Update failed", Brand.Rose, true, () => _ = _app.CheckForUpdatesAsync(true));
+            default:
+                return (string.Empty, Brand.Text2, false, null);
+        }
     }
 
     private void WinButton(Graphics g, string id, RectangleF r, string glyph, Color accent, Action onClick)
