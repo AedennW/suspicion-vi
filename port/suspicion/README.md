@@ -44,9 +44,19 @@ The launcher is a frameless, per-monitor-DPI-aware window (`FormBorderStyle.None
   (`SuspicionVI.exe nvprofile --check`, exit 0 = OK). If missing it asks for elevation once and runs
   `SuspicionVI.exe nv-profile --mb 2048 --heap-only --elevated` (UAC prompt), then re-checks.
   The engine's own startup guard shows the same requirement if it is launched directly without the profile.
-- Runtime DLL folders beside the exe: `dlss\`, `dlssnr\fp8\`, `streamline\` (NVIDIA redistributables, staged locally for builds; not included in the public repository).
+- Runtime DLL folders beside the exe: Classic uses `dlss\`, `dlssnr\fp8\`, `streamline\`; Native uses the bundled `native\` payload (starter, NVIDIA / AMD / Intel vendor sets, licences). Both are staged locally for builds and are not part of the public source repository.
 - **Microsoft Edge WebView2 Runtime** for online music only (SoundCloud / Spotify). It ships with Windows 11 and current Windows 10; the launcher needs nothing else installed (`WebView2Loader.dll` is bundled in the single-file exe). Local music never touches WebView2.
 - `C:\Games\GTA6` is only read. Everything we write lives under `%LOCALAPPDATA%\SuspicionVI\` (override with `--store` or `SUSPICION_STORE`).
+
+### Download and run (release zip)
+
+The GitHub release asset `SuspicionVI-3.0.0-win-x64.zip` is a one-download, extract-and-play package:
+
+1. Download the zip and extract it (for example to `D:\SuspicionVI\`). The archive holds one top-level `SuspicionVI\` folder with the launcher, both engines and every runtime they need — **no GTA VI game files**.
+2. Double-click `SuspicionLauncher.exe`.
+3. Point the launcher at your own GTA VI PC install if it is not at `C:\Games\GTA6`, then press **PLAY**.
+
+Nothing else needs installing: no Streamline, DLSS, FSR or XeSS SDKs, no .NET runtime, no Visual C++ redistributable. A fresh store defaults to the **Native** engine (NVIDIA / AMD / Intel); Classic stays selectable. On first Native use the launcher provisions `%LOCALAPPDATA%\Suspect\native` from the bundled `native\` folder — hardlinked when the zip and `%LOCALAPPDATA%` are on the same volume, copied otherwise — without overwriting an existing install. Native writes its own render cache on first launch, so the very first start can take a while before the menu appears. You still need your own copy of the GTA VI PC game files; they are not in the zip.
 
 ## Store and migration from CompatLab VI
 
@@ -126,7 +136,8 @@ midnight-glass shell, 22 pages (including Models), music player, mod workflow an
 
 Home / Play has a left-gutter **PLAY OPTIONS** block above the hero chips: an engine switch **Native | Classic**
 and one larger hint for the selected engine (`Classic: NVIDIA only` or `Native: NVIDIA / AMD / Intel`). The
-engine persists in `config\launcher.json` as `EngineMode` (`"classic"` default, `"native"`); the switch is
+engine persists in `config\launcher.json` as `EngineMode` (`"native"` default on a fresh store with no
+`launcher.json`; a legacy store keeps `"classic"`, and `"classic"` is the property fallback); the switch is
 disabled while a session is starting or running, and switching engine never writes any engine file — only
 PLAY / `--play` / `--write-config` does. The gutter has **no frame-generation row**; the Graphics group's existing
 **Frame generation** card (Graphics → NVIDIA, `seg:graphics.fg_backend` / `seg:graphics.fg_multiplier`) edits the
@@ -135,8 +146,12 @@ is set only by CLI `--frame-gen on|off` and reported by the Home hero chips and 
 
 - **Classic** (default) — our `SuspicionVI.exe` fork of Suspect Classic 3.1.0: **NVIDIA only** (GTX 16 / RTX 20+,
   AVX2), runs `fidelity30.toml` with the F10 overlay. Benchmark is Classic-only.
-- **Native** — the installed upstream **Suspect Native** starter at `%LOCALAPPDATA%\Suspect\native\suspect-native.exe`
-  (**NVIDIA / AMD / Intel**, DX12 FL 12_0 / SM 6.6, own F1 menu). The launcher starts `suspect-native.exe run
+- **Native** — the upstream **Suspect Native** starter at `%LOCALAPPDATA%\Suspect\native\suspect-native.exe`
+  (**NVIDIA / AMD / Intel**, DX12 FL 12_0 / SM 6.6, own F1 menu). The release zip bundles the starter, its
+  `suspect-native.json`, `SDL3.dll`, the NVIDIA (`nvidia\`, `dlss\`, `streamline\`), AMD (`fsr\`), Intel (`xess\`)
+  vendor sets, `mfg\`, `D3D12\` and all licences under `native\`; on first use the launcher seeds the default
+  root from that folder (hardlink or copy, never overwriting existing files, skipped when `SUSPICION_NATIVE_ROOT`
+  is set) and creates a default profile `home\data\7952987A\` when none exists. The launcher starts `suspect-native.exe run
   <game exe> --console series-x` from the native root with `SUSPECT_NATIVE_HOME=<root>\home`,
   `SUSPECT_NATIVE_GAME_DIR`, `SUSPECT_NATIVE_CACHE_DIR=<store>\native-cache`, `SUSPECT_NATIVE_UPDATE_CHECK=0`,
   `SUSPECT_NATIVE_PRELOAD_WINDOW=0` (plus `SUSPECT_NATIVE_MODS_DIR` / `SUSPECT_NATIVE_NO_MODS=1` honouring
@@ -147,7 +162,9 @@ is set only by CLI `--frame-gen on|off` and reported by the Home hero chips and 
   fallback. Stop, or closing the launcher, kills the runtime tree and the starter tree while it is still alive.
 - **Fidelity 30 on both engines** — 30 fps cap, high-fidelity graphics, frame generation off. On Native the
   launcher writes Fidelity 30 to the resolved profile `<root>\home\data\<8-hex>\settings.ini` (`[picture]`:
-  `frame_rate=30`, `frame_generation=off`, `upscaler=dlss`/`fsr`, `upscaler_mode=quality`, `ray_tracing=hardware`
+  `frame_rate=30`, `frame_generation=off`, `upscaler=dlss` on RTX else `fsr` (Intel uses FSR for upscaling
+  because Native frame generation rejects XeSS as the upscaler, and keeps `xess` only as the `frame_generator`
+  backend), `upscaler_mode=quality`, `ray_tracing=hardware`
   on RTX else `off`, `ray_reconstruction=on` on RTX only, `reflex=boost` on NVIDIA only, `motion_blur` /
   `vignette` / `aim_vignette=off`, `dlss_preset` / `rr_preset=default`, `neural_rendering=off`; `[untested]`:
   38 non-vehicle quality keys from the research map) and `menu_style.ini` (`console=series-x`, `tearing=0`,
@@ -163,8 +180,10 @@ is set only by CLI `--frame-gen on|off` and reported by the Home hero chips and 
   `FrameGenEnabled` (launcher.json, set via CLI `--frame-gen on|off`) applies on Classic as an in-memory
   effective-TOML override for that run (`fg_backend="dlss_ngx"`, `fg_multiplier="2x"`; `suspect.toml` on disk is
   unchanged). On Native it writes `frame_generation=2x` plus `frame_generator=dlss` (RTX) or `fsr`.
-- Test hook: `SUSPICION_NATIVE_ROOT` overrides the Native root for harness/CLI tests only; `--engine-mode
-  classic|native` and `--frame-gen on|off` override the saved Play Options for one run and are never persisted.
+- Test hook: `SUSPICION_NATIVE_ROOT` overrides the Native root for harness/CLI tests only (provisioning is
+  skipped while it is set); `SUSPICION_NATIVE_DEFAULT_ROOT` redirects only the default root path for
+  provisioning tests; `--engine-mode classic|native` and `--frame-gen on|off` override the saved Play Options for
+  one run and are never persisted.
   `--native-runtime-selftest` runs the Native parent/helper matching self-test (26 upstream tuples).
 - **Prepare Shaders** — Classic-only button in the Play gutter (`home:prepare-shaders`, `(276, 344, 168, 28)` at
   both 1360×880 and 1240×850) under the engine hint; disabled in Native (caption `Native prepares shaders
@@ -649,28 +668,38 @@ Music scenarios set `SUSPICION_MUSIC_HOST=off` and the auth stub so they run off
 ## Hashes
 
 Built 2026-12-31. `tools\stage-ship.ps1` copies the runtime allowlist into `port\suspicion\dist\suspicion\`
-(21 files, 781.7 MB — no README, brand art, tools, logs, sources or build output), fails on any missing or extra
-file, and writes `dist\SHA256SUMS.txt` beside the ship folder. Verify the staged pair with:
+(65 files, 1,538.9 MB / 1,613,622,860 bytes — no README, brand art, tools, logs, sources, build output or game
+files), fails on any missing or extra file, writes `dist\SHA256SUMS.txt` beside the ship folder, and packs the
+one-download release zip `dist\SuspicionVI-3.0.0-win-x64.zip` (top-level `SuspicionVI\` folder) with its
+`.sha256` sidecar. Verify the staged files with:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\port\suspicion\SuspicionLauncher.exe,
-    .\port\suspicion\SuspicionVI.exe
+    .\port\suspicion\SuspicionVI.exe, .\port\suspicion\dist\SuspicionVI-3.0.0-win-x64.zip
 ```
 
 | File | Bytes | Built (UTC) | SHA-256 |
 |---|---|---|---|
-| `SuspicionLauncher.exe` | 70,442,791 | 2026-12-31 14:11:59 | `B6ABB424618779BBA8B8E925595BFC76FA0A3DAE58478EED2B1C26BFB5008489` |
+| `SuspicionLauncher.exe` | 70,448,106 | 2026-12-31 (release build) | `6ca423876f71d5602fe819645fdf94044eb993c175552ea26d4db52baa15980f` |
+| `SuspicionNative.exe` (Native host) | 37,612,896 | 2026-12-31 (release build) | `8bc5ef9ece94a797a3ed4112fd363beb581f039a7232cd7026f03bbf5e6bd3fa` |
 | `SuspicionVI.exe` | 49,100,800 | 2026-12-31 06:11:12 | `bbd6b088fc90782ee1e8cf9bdeaf396c1d846a69972d60e4ce7efc258db749a2` |
 | `suspect-classic.exe` (hardlink alias of `SuspicionVI.exe`) | 49,100,800 | 2026-12-31 06:11:12 | `bbd6b088fc90782ee1e8cf9bdeaf396c1d846a69972d60e4ce7efc258db749a2` |
+| `SuspicionVI-3.0.0-win-x64.zip` (release asset) | 1,024,241,138 | 2026-12-31 (release build) | `f934ee777b257958172eaa48b8662a05cd4d9866e00e28d9d3586ed64bf5ecb1` |
+
+The 43 bundled `native\` payload files (starter, vendor DLLs, licences) are hashed individually in
+`dist\SHA256SUMS.txt`.
 
 Automated suites on this build: CompatLab `scripts\test.ps1` **102/102 tests + 10/10 selftest**; engine UI
 `cargo test -p suspect-ingame-ui` **239 passed, 0 failed, 1 ignored** (the ignored test is the helper spawned by
-`forced_season_environment_overrides_the_calendar`); launcher UI click-test harness `prepare-shaders` scenario on
-`SuspicionLauncher.exe` at the hash above **PASS=85, FAIL=0** on a hidden desktop (3 hover-only checks skipped there —
-the hidden desktop has no cursor; hover `Cancel`/glow captured on the interactive desktop in `logs\prepare-shaders-shots\`);
-the full `-Scenario all` run was last green on the prior build. Engine release build carries 5
-pre-existing warnings (suspect-gpu dead code / suspect-hle libopus and extern declaration); all other builds are
-warning-clean.
+`forced_season_environment_overrides_the_calendar`); launcher UI click-test harness `play-options` scenario on
+`SuspicionLauncher.exe` at the hash above **PASS=113, FAIL=0** (updated for the Prepare Shaders button in the
+Play gutter); fresh-zip extraction was verified end to end (extract → `--plan` on a fresh store defaults to
+Native and provisions an isolated Native root → `--write-config` writes Fidelity 30 → `--preflight` 0 blockers,
+0 warnings). The full `-Scenario all` run is not fully green on this desktop: `controls`, `models`, `extras`,
+`music-account` and `prepare-shaders` have stale geometry / hidden-desktop hover failures unrelated to the
+shipping changes (the `prepare-shaders` hover-only checks need an interactive cursor); the shipping-focused
+`play-options` scenario and fresh-zip provisioning pass. Engine release build carries 5 pre-existing warnings
+(suspect-gpu dead code / suspect-hle libopus and extern declaration); all other builds are warning-clean.
 
 ## Limitations and honest notes
 
@@ -687,8 +716,9 @@ warning-clean.
   cache warms; they are not eliminated.
 - **First-run cache seeding** copies the existing Suspect shader cache when present; without it the first start
   compiles everything itself. The Suspicion VI store is separate from `%LOCALAPPDATA%\Suspect`.
-- **Agility SDK** is not bundled beside the exe (no `D3D12\D3D12Core.dll`); the engine runs on the OS D3D12 runtime
-  (feature level 12_1) and logs a warning about it. **SDL3.dll** is not bundled; pads fall back to XInput / PS HID.
+- **Agility SDK / SDL3 (Classic)** are not bundled beside `SuspicionVI.exe` (no `D3D12\D3D12Core.dll`, no
+  `SDL3.dll`); Classic runs on the OS D3D12 runtime (feature level 12_1) and pads fall back to XInput / PS HID.
+  The bundled Native payload under `native\` does include `D3D12\D3D12Core.dll` and `SDL3.dll`.
 - **Unsigned binaries** — SmartScreen may warn on another PC.
 - **Online music depends on third parties.** SoundCloud playback uses the public SoundCloud widget and Spotify
   playback uses the Spotify embed (30-second preview) or the Spotify Web Playback SDK (Premium account, active
@@ -706,13 +736,18 @@ warning-clean.
   been confirmed on a live Premium run (the launcher's C# Spotify transport helpers are the fallback if the
   browser blocks it).
 - Only tested on RTX 5060 8 GB / Core Ultra 5 225F / 16 GB / 1920×1080@240 Hz, Windows 11. AMD/Intel GPUs, HDR,
-  ultrawide, and other resolutions are untested.
-- **Native (Suspect Native) launch is verified offline only.** The launcher's Native plan, INI writer, Fidelity 30
-  key set, frame-gen CLI (`--frame-gen on|off`), missing-starter/profile errors, parent/helper runtime matcher and close-stops-session
-  behaviour are covered against a fake `SUSPICION_NATIVE_ROOT` tree and a 26-case matcher self-test; a live Native
-  game start against the installed `%LOCALAPPDATA%\Suspect\native` and real saves was not exercised by the harness
-  (the launcher shares the upstream `native\home`; every changed INI is backed up first). Native's own F1 menu
-  controls its settings while playing; the launcher writes Fidelity 30 before each Native start.
+  ultrawide, and other resolutions are untested on hardware; the AMD and Intel vendor DLLs ship in the payload,
+  and the launcher picks FSR for AMD/Intel upscaling (XeSS only as the Intel frame-generation backend).
+- **Native (Suspect Native) release path.** The launcher's Native plan, INI writer, Fidelity 30 key set,
+  frame-gen CLI (`--frame-gen on|off`), missing-starter/profile errors, parent/helper runtime matcher,
+  close-stops-session behaviour and first-use provisioning from the bundled `native\` payload are covered
+  against fake `SUSPICION_NATIVE_ROOT` trees, an isolated default-root test and a 26-case matcher self-test.
+  A live Native game start was verified on the RTX 5060 reference machine against the installed
+  `%LOCALAPPDATA%\Suspect\native` (30.0 fps steady, 1080p DLSS Quality, RT hardware); a fresh machine with an
+  empty `%LOCALAPPDATA%\Suspect` was verified through extraction, provisioning, `--plan`, `--write-config` and
+  `--preflight` (0 blockers), not through a live game launch. Native writes its render cache on first use; that
+  first start can take noticeably longer. Native's own F1 menu controls its settings while playing; the launcher
+  writes Fidelity 30 before each Native start and backs up each changed INI first.
 
 ## Files
 
@@ -726,11 +761,14 @@ port\suspicion\
   README.md                  this file (in git)
   brand\                     suspicion.ico, suspicion-icon-256.png, suspicion-icon-512.png, README.md (in git;
                              source-* reference art is local-only and gitignored)
-  dlss\  dlssnr\  streamline\   NVIDIA runtime DLLs (local staging only, gitignored)
+  dlss\  dlssnr\  streamline\   NVIDIA runtime DLLs for Classic (local staging only, gitignored)
+  native\                    bundled Native payload for the release zip (local staging only, gitignored;
+                             43 files listed in tools\native-payload.txt)
   launcher-src\SuspicionLauncher\   C# source (in git; bin\ and obj\ gitignored)
   engine-src\                engine source fork (in git; target\ gitignored)
   tools\build-suspicion.ps1  rebuild both exes
-  tools\stage-ship.ps1       clean PC-port-only ship copy (dist\suspicion) + SHA256SUMS.txt
+  tools\stage-ship.ps1       clean PC-port-only ship copy (dist\suspicion) + SHA256SUMS.txt + release zip
+  tools\native-payload.txt   exact list of bundled Native payload files (allowlist + build staging manifest)
   tools\run-fidelity30-test.ps1   gameplay test harness
   tools\ui-click-test.ps1    launcher UI click-test harness (incl. models, extras, seasons, scanner, music, preflight, sessions, log-digest, mods-conflicts, settings-backup)
   tools\make-brand-assets.ps1     regenerate S-mark icons and PNGs

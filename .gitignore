@@ -73,6 +73,7 @@ references/
 /port/suspicion/dlss/
 /port/suspicion/dlssnr/
 /port/suspicion/streamline/
+/port/suspicion/native/
 
 # ---------------------------------------------------------------------------
 # Secrets and credentials must never be committed

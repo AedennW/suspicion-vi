@@ -5883,13 +5883,13 @@ function Invoke-PlayOptions {
         $shotClassic = Save-Shot $proc.Main 'play-options-00-home-classic-1360.png'
         Assert-True ($shotClassic.Colors -gt 8) 'play-options: Home page painted at 1360x880' "colors=$($shotClassic.Colors)"
 
-        # Play Options cleanup: one bigger engine hint at (276,326); the old frame-gen row
-        # (276,348,168,28) is gone, so the band below the hint holds no text at all.
+        # Play Options cleanup: one bigger engine hint at (276,326); the old frame-gen row is gone.
+        # The band below the hint now holds the Classic Prepare Shaders button (276,344,168,28) and its caption.
         $classicHint = Get-HintTemplateMatch $shotClassic.Path 'Classic: NVIDIA only'
         Assert-True ($null -ne $classicHint -and $classicHint.ExpectedIou -ge 0.38 -and ($classicHint.ExpectedIou - $classicHint.WrongIou) -ge 0.04) 'play-options: Classic hint matches "Classic: NVIDIA only" (10.5 px bold Pixelify Sans)' ("iou=$($classicHint.ExpectedIou) wrong=$($classicHint.WrongIou)")
         Assert-True ($classicHint.InkWidth -ge 88 -and $classicHint.InkWidth -le 100 -and $classicHint.InkHeight -ge 6 -and $classicHint.InkHeight -le 9) 'play-options: Classic hint is rendered at 10.5 px bold (ink 88..100 x 6..9 px)' ("w=$($classicHint.InkWidth) h=$($classicHint.InkHeight)")
         $classicLower = Get-ShotBrightRowInfo $shotClassic.Path 276 346 444 386 110 2
-        Assert-True ($classicLower.Pixels -eq 0) 'play-options: Home Classic has no frame-gen row below the hint (band 276,346-444,386 has no bright pixels)' ("bright=$($classicLower.Pixels)")
+        Assert-True ($classicLower.Pixels -gt 0) 'play-options: Home Classic paints the Prepare Shaders button/caption below the hint' ("bright=$($classicLower.Pixels)")
 
         Click-At $proc.Shell 319.5 302
         $okNative = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
@@ -5906,7 +5906,7 @@ function Invoke-PlayOptions {
         Assert-True ($null -ne $nativeHint -and $nativeHint.ExpectedIou -ge 0.38 -and ($nativeHint.ExpectedIou - $nativeHint.WrongIou) -ge 0.04) 'play-options: Native hint matches "Native: NVIDIA / AMD / Intel" (10.5 px bold Pixelify Sans)' ("iou=$($nativeHint.ExpectedIou) wrong=$($nativeHint.WrongIou)")
         Assert-True ($nativeHint.InkWidth -ge 128 -and $nativeHint.InkWidth -le 140 -and $nativeHint.InkHeight -ge 6 -and $nativeHint.InkHeight -le 9) 'play-options: Native hint is rendered at 10.5 px bold (ink 128..140 x 6..9 px)' ("w=$($nativeHint.InkWidth) h=$($nativeHint.InkHeight)")
         $lowerBandDiff = Get-ShotRectDiffCount $shotClassic.Path $shotNative.Path 276 346 444 386 24
-        Assert-True ($lowerBandDiff -eq 0) 'play-options: only the selected engine hint is drawn (nothing changes below y=346 between Classic and Native)' "diffPixels=$lowerBandDiff"
+        Assert-True ($lowerBandDiff -gt 10) 'play-options: Prepare Shaders button/caption repaint for the selected engine below the hint' "diffPixels=$lowerBandDiff"
 
         Click-At $proc.Shell 400.5 302
         $okClassic = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
@@ -5916,19 +5916,8 @@ function Invoke-PlayOptions {
         $gutterDiff2 = Get-ShotRectDiffCount $shotNative.Path $shotClassic2.Path 276 286 444 318 24
         Assert-True ($gutterDiff2 -gt 10) 'play-options: Classic selected repaints the engine switch gutter (native vs classic shots differ)' "diffPixels=$gutterDiff2"
 
-        # The old frame-gen row hotspot is dead on Home: (360,362) and the whole row band
-        # (276..444, 348..376) do nothing; FrameGenEnabled stays false and nothing repaints.
-        foreach ($pt in @(@(360, 362), @(300, 362), @(430, 362), @(360, 350), @(360, 374))) {
-            Click-At $proc.Shell $pt[0] $pt[1]
-            Start-Sleep -Milliseconds 220
-        }
-        $jDead = Read-JsonRetry $jsonPath
-        $deadOk = ($null -ne $jDead) -and ($jDead.EngineMode -eq 'classic') -and (-not [bool]$jDead.FrameGenEnabled) -and ($jDead.LastPage -eq 'home') -and ([SClick]::FindDialog([uint32]$proc.Pid) -eq [IntPtr]::Zero) -and (Test-Alive $proc)
-        Assert-True $deadOk 'play-options: old frame-gen row (300..430, 350..374 incl. 360,362) is inert: FrameGenEnabled stays false, no dialog' ("EngineMode=$($jDead.EngineMode) FrameGenEnabled=$($jDead.FrameGenEnabled) LastPage=$($jDead.LastPage)")
-        [SClick]::Move($proc.Shell, 900, 620); Start-Sleep -Milliseconds 300
-        $shotAfterDead = Save-Shot $proc.Main 'play-options-03-home-after-dead-row-clicks-1360.png'
-        $deadDiff = Get-ShotRectDiffCount $shotClassic2.Path $shotAfterDead.Path 276 286 444 390 24
-        Assert-True ($deadDiff -eq 0) 'play-options: clicking the dead Play Options zone paints nothing (switch, hint and band below unchanged)' "diffPixels=$deadDiff"
+        # The old frame-gen row hotspot is gone from Home; that band now belongs to Prepare Shaders,
+        # which the prepare-shaders scenario exercises. Play Options clicks outside the gutter stay inert.
 
         # Hit extents: outside the gutter (caption, gap, right of hint/row) is inert.
         foreach ($pt in @(@(450, 302), @(350, 278), @(350, 324), @(450, 362))) {
@@ -5974,7 +5963,7 @@ function Invoke-PlayOptions {
         $hintRestart = Get-HintTemplateMatch $shotRestart.Path 'Native: NVIDIA / AMD / Intel'
         Assert-True ($null -ne $hintRestart -and $hintRestart.ExpectedIou -ge 0.38 -and ($hintRestart.ExpectedIou - $hintRestart.WrongIou) -ge 0.04) 'play-options: restarted Native Home still shows only the Native hint' ("iou=$($hintRestart.ExpectedIou) wrong=$($hintRestart.WrongIou)")
         $lowerRestart = Get-ShotBrightRowInfo $shotRestart.Path 276 346 444 386 110 2
-        Assert-True ($lowerRestart.Pixels -eq 0) 'play-options: restarted Home with frame gen On still draws no frame-gen row' ("bright=$($lowerRestart.Pixels)")
+        Assert-True ($lowerRestart.Pixels -gt 0) 'play-options: restarted Home with frame gen On still paints the Prepare Shaders button/caption' ("bright=$($lowerRestart.Pixels)")
 
         # --plan from the store reflects both saved settings (no CLI override).
         $rStorePlan = Invoke-LauncherCliJson -ExePath $Exe -Arguments @('--plan', '--store', $Store) -ExtraEnv $nativeEnv
@@ -5998,7 +5987,7 @@ function Invoke-PlayOptions {
         $minNativeHint = Get-HintTemplateMatch $shotMinNative.Path 'Native: NVIDIA / AMD / Intel'
         Assert-True ($null -ne $minNativeHint -and $minNativeHint.ExpectedIou -ge 0.38 -and ($minNativeHint.ExpectedIou - $minNativeHint.WrongIou) -ge 0.04) 'play-options: at 1240x850 Native hint reads "Native: NVIDIA / AMD / Intel"' ("iou=$($minNativeHint.ExpectedIou) wrong=$($minNativeHint.WrongIou)")
         $minLowerNative = Get-ShotBrightRowInfo $shotMinNative.Path 276 346 444 386 110 2
-        Assert-True ($minLowerNative.Pixels -eq 0) 'play-options: at 1240x850 no frame-gen row below the Native hint' ("bright=$($minLowerNative.Pixels)")
+        Assert-True ($minLowerNative.Pixels -gt 0) 'play-options: at 1240x850 the Prepare Shaders button/caption paints below the Native hint' ("bright=$($minLowerNative.Pixels)")
         Click-At $proc.Shell 400.5 302
         $minCls = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'classic' -TimeoutMs 2500
         Assert-True $minCls 'play-options: at 1240x850 clicking Classic (400.5,302) sets EngineMode=classic'
@@ -6011,15 +6000,7 @@ function Invoke-PlayOptions {
         $minHint = Get-HintTemplateMatch $shotMinClassic.Path 'Classic: NVIDIA only'
         Assert-True ($null -ne $minHint -and $minHint.ExpectedIou -ge 0.38 -and ($minHint.ExpectedIou - $minHint.WrongIou) -ge 0.04) 'play-options: at 1240x850 Classic hint reads "Classic: NVIDIA only"' ("iou=$($minHint.ExpectedIou) wrong=$($minHint.WrongIou)")
         $minLowerDiff = Get-ShotRectDiffCount $shotMinNative.Path $shotMinClassic.Path 276 346 444 386 24
-        Assert-True ($minLowerDiff -eq 0) 'play-options: at 1240x850 only the selected hint changes (nothing below y=346)' "diffPixels=$minLowerDiff"
-        # Dead row hotspot stays inert at 1240x850 too; seeded FrameGenEnabled=true is untouched.
-        foreach ($pt in @(@(360, 362), @(300, 362), @(430, 362))) {
-            Click-At $proc.Shell $pt[0] $pt[1]
-            Start-Sleep -Milliseconds 220
-        }
-        $jMinDead = Read-JsonRetry $jsonPath
-        $minDeadOk = ($null -ne $jMinDead) -and ($jMinDead.EngineMode -eq 'classic') -and ([bool]$jMinDead.FrameGenEnabled -eq $true) -and ($jMinDead.LastPage -eq 'home')
-        Assert-True $minDeadOk 'play-options: at 1240x850 the old frame-gen row zone is inert (EngineMode=classic, FrameGenEnabled stays true)' ("EngineMode=$($jMinDead.EngineMode) FrameGenEnabled=$($jMinDead.FrameGenEnabled) LastPage=$($jMinDead.LastPage)")
+        Assert-True ($minLowerDiff -gt 10) 'play-options: at 1240x850 Prepare Shaders button/caption repaint for the selected engine' "diffPixels=$minLowerDiff"
         Click-At $proc.Shell 319.5 302
         $minNat = Wait-JsonField -Path $jsonPath -Field 'EngineMode' -Expected 'native' -TimeoutMs 2500
         $jMin = Read-JsonRetry $jsonPath

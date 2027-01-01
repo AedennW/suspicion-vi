@@ -11,7 +11,8 @@
 param(
     [switch]$SkipEngine,
     [switch]$SkipLauncher,
-    [string]$Cargo = ''
+    [string]$Cargo = '',
+    [string]$NativeRoot = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -88,5 +89,36 @@ foreach ($d in 'dlss', 'dlssnr', 'streamline') {
         robocopy (Join-Path $versionDir $d) (Join-Path $root $d) /E /NFL /NDL /NJH /NJS /NP | Out-Null
         Write-Output "runtime: copied $d"
     }
+}
+# Native payload: starter, vendor sets (NVIDIA / AMD / Intel) and licences, staged beside the launcher so the
+# ship zip runs Native on a fresh machine. Source is the installed Suspect Native root; only the files listed
+# in tools\native-payload.txt are copied (no home\, no generated native\, no dlss-int8, no old installer).
+if (-not $NativeRoot) { $NativeRoot = Join-Path $env:LOCALAPPDATA 'Suspect\native' }
+$payloadManifest = Join-Path $PSScriptRoot 'native-payload.txt'
+$payloadOut = Join-Path $root 'native'
+$payloadList = @(Get-Content -LiteralPath $payloadManifest | Where-Object { $_.Trim().Length -gt 0 })
+$haveSource = Test-Path -LiteralPath (Join-Path $NativeRoot 'suspect-native.exe') -PathType Leaf
+$missingPayload = @($payloadList | Where-Object { -not (Test-Path -LiteralPath (Join-Path $payloadOut $_) -PathType Leaf) })
+if ($haveSource) {
+    foreach ($rel in $payloadList) {
+        $srcFile = Join-Path $NativeRoot $rel
+        if (-not (Test-Path -LiteralPath $srcFile -PathType Leaf)) { throw "Native payload source missing: $srcFile" }
+        $dstFile = Join-Path $payloadOut $rel
+        $dstDir = Split-Path -Parent $dstFile
+        if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
+        $need = $true
+        if (Test-Path -LiteralPath $dstFile -PathType Leaf) {
+            $s = Get-Item -LiteralPath $srcFile; $d = Get-Item -LiteralPath $dstFile
+            $need = ($s.Length -ne $d.Length) -or ($s.LastWriteTimeUtc -gt $d.LastWriteTimeUtc)
+        }
+        if ($need) { Copy-Item -LiteralPath $srcFile -Destination $dstFile -Force }
+    }
+    Write-Output "native payload: $($payloadList.Count) files -> $payloadOut"
+}
+elseif ($missingPayload.Count -gt 0) {
+    Write-Warning ("Native payload source not found ({0}) and {1} staged file(s) missing under {2}; stage-ship will fail until run on a machine with Suspect Native installed." -f $NativeRoot, $missingPayload.Count, $payloadOut)
+}
+else {
+    Write-Output "native payload: already staged ($($payloadList.Count) files)"
 }
 Write-Output 'done'

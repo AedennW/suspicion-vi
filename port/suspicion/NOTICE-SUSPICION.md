@@ -1,8 +1,9 @@
 # Suspicion VI — build provenance and licences
 
-This folder builds two of our own executables. Neither one is the Suspect launcher or the stock Suspect engine binary.
-The compiled `.exe` files and the NVIDIA runtime DLL folders are gitignored build/runtime outputs and are not part of
-the public source repository; see `README.md` for build steps and local runtime staging.
+This folder builds our own executables (launcher, Native host, Classic engine) plus the bundled vendor runtime payload.
+None of them is the Suspect launcher or the stock Suspect engine binary. The compiled `.exe` files, the NVIDIA runtime
+DLL folders and the `native\` payload folder are gitignored build/runtime outputs and are not part of the public source
+repository; see `README.md` for build steps and local runtime staging. Release zips attach them as binary assets only.
 
 ## SuspicionVI.exe — engine (GPL-3.0-or-later)
 
@@ -64,3 +65,28 @@ the public source repository; see `README.md` for build steps and local runtime 
 - Bundled font: Pixelify Sans (SIL Open Font License 1.1, Google Fonts), embedded as a manifest resource from
   `launcher-src\SuspicionLauncher\Assets\Fonts\PixelifySans.ttf`; license text is beside it in `Assets\Fonts\OFL.txt`.
 - Online music playback embeds the Microsoft Edge WebView2 control through the `Microsoft.Web.WebView2` NuGet package (1.0.4443.33), distributed under the BSD 3-Clause license (Copyright (c) Microsoft Corporation). `WebView2Loader.dll` is bundled via `IncludeNativeLibrariesForSelfExtract`; the Edge WebView2 Runtime itself is a separate Microsoft component installed on the machine.
+
+## SuspicionNative.exe — Native host (own code)
+
+- Original C# single-file host (`launcher-src\SuspicionNative`, MIT-licensed original code of this repository). It
+  runs the Suspect Native starter, seeds the store cache from the warm Native home cache when present, tees Native's
+  stdout/stderr to the launcher log and turns Native's fps lines into the frames file the session panel reads.
+- Release zips ship an `SuspicionNative.exe` build as a local build output only; no binary is committed.
+
+## Bundled `native\` payload — third-party runtime files (release assets only)
+
+The release zip includes a `native\` folder copied unmodified from the installed Suspect Native root
+(`%LOCALAPPDATA%\Suspect\native`) so a fresh machine can run Native without installing anything else. These files are
+not our work and remain under their owners' terms; their licence texts ship beside them inside `native\`:
+
+- `suspect-native.exe`, `suspect-native.json` — upstream Suspect Native starter (v3.2.0 metadata in the json).
+- `nvidia\dlss\`, `nvidia\streamline\`, `dlss\`, `streamline\` — NVIDIA DLSS / Streamline redistributables with their
+  `license.txt`, `reflex.license.txt`, `nvngx_dlss.license.txt` and third-party notices.
+- `fsr\` — AMD FidelityFX Super Resolution / Frame Generation DX12 DLLs and `LICENSE.md`.
+- `xess\` — Intel XeSS / XeSS-FG / XeLL DLLs and `LICENSE.txt`.
+- `mfg\MFGUnlocker.dll` — frame-generation helper from the installed Native distribution.
+- `D3D12\D3D12Core.dll` — Microsoft Direct3D 12 Agility SDK runtime with `LICENSE.txt` / `LICENSE-CODE.txt`.
+- `SDL3.dll`, `sdl3-license.txt` — SDL3 runtime with its licence.
+
+Only the files listed in `tools\native-payload.txt` are staged and zipped; `home\`, the generated `native\` runtime,
+`dlss-int8\`, old installers and game files are excluded.

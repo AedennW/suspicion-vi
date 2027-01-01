@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Suspicion.Launcher;
@@ -29,8 +30,11 @@ public sealed record NativeApplyResult(
 public static class NativeSettings
 {
     public const string RootEnvVar = "SUSPICION_NATIVE_ROOT";
+    public const string DefaultRootEnvVar = "SUSPICION_NATIVE_DEFAULT_ROOT";
     public const string SuspectFolderName = "Suspect";
     public const string NativeFolderName = "native";
+    public const string BundledFolderName = "native";
+    public const string ProfileTitleId = "7952987A";
     public const string StarterName = "suspect-native.exe";
     public const string HomeFolderName = "home";
     public const string DataFolderName = "data";
@@ -40,16 +44,90 @@ public static class NativeSettings
     public const string ConsoleProfile = "series-x";
     public const string RunningGameError = "Close the running game before changing Play Options.";
     private const string SettingsMutexName = @"Local\SuspicionVI.NativeSettings";
+    private static readonly object ProvisionLock = new();
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
 
     public static string DefaultRoot
     {
         get
         {
+            // Test-only redirect so provisioning can be exercised without touching the live %LOCALAPPDATA% root.
+            var redirect = Environment.GetEnvironmentVariable(DefaultRootEnvVar);
+            if (!string.IsNullOrWhiteSpace(redirect))
+                return Path.GetFullPath(redirect.Trim());
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             if (string.IsNullOrWhiteSpace(local))
                 local = Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? AppContext.BaseDirectory;
             return Path.Combine(local, SuspectFolderName, NativeFolderName);
         }
+    }
+
+    /// <summary>
+    /// Seeds the default Native root from the runtime bundled beside the launcher (native\ in the ship folder):
+    /// first run hardlinks (or copies) the starter and every vendor set, an existing install gets only missing
+    /// files merged in, and a default profile is created when none exists. Never overwrites an existing file and
+    /// never runs when SUSPICION_NATIVE_ROOT overrides the root (tests / isolated installs).
+    /// </summary>
+    public static void EnsureBundledInstall()
+    {
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(RootEnvVar)))
+            return;
+        var payload = Path.Combine(AppContext.BaseDirectory, BundledFolderName);
+        if (!File.Exists(Path.Combine(payload, StarterName)))
+            return;
+        lock (ProvisionLock)
+        {
+            try
+            {
+                var root = DefaultRoot;
+                SeedPayload(payload, root);
+                EnsureProfile(root);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            {
+                // Leave the missing-file report to Resolve(), which names what is still absent.
+            }
+        }
+    }
+
+    private static void SeedPayload(string payload, string root)
+    {
+        var rootFull = Path.GetFullPath(root);
+        foreach (var dir in Directory.EnumerateDirectories(payload, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(Path.Combine(rootFull, Path.GetRelativePath(payload, dir)));
+        foreach (var src in Directory.EnumerateFiles(payload, "*", SearchOption.AllDirectories))
+        {
+            var dst = Path.Combine(rootFull, Path.GetRelativePath(payload, src));
+            if (File.Exists(dst))
+                continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+            if (!CreateHardLinkW(dst, src, IntPtr.Zero))
+            {
+                // Different volume (or a filesystem without hardlinks): copy through a temp name so an
+                // interrupted seed never leaves a truncated DLL that a later run would mistake for present.
+                var tmp = dst + ".seed.tmp";
+                File.Copy(src, tmp, overwrite: true);
+                try { File.Move(tmp, dst, overwrite: false); }
+                catch (IOException) { try { File.Delete(tmp); } catch (IOException) { } }
+            }
+        }
+    }
+
+    private static void EnsureProfile(string root)
+    {
+        if (FindProfileDir(root) is not null)
+            return;
+        var profile = Path.Combine(root, HomeFolderName, DataFolderName, ProfileTitleId);
+        Directory.CreateDirectory(Path.Combine(profile, GraphicsProfilesName));
+        var settings = Path.Combine(profile, SettingsIniName);
+        if (!File.Exists(settings))
+            File.WriteAllText(settings, "[picture]\n", new UTF8Encoding(false));
+        var menu = Path.Combine(profile, MenuStyleIniName);
+        if (!File.Exists(menu))
+            File.WriteAllText(menu, string.Empty, new UTF8Encoding(false));
     }
 
     public static string ResolveRoot(string? rootOverride = null)
@@ -98,6 +176,8 @@ public static class NativeSettings
     /// <summary>Validates the installed Native layout; throws InvalidOperationException with the user-facing message.</summary>
     public static NativeLayout Resolve(string? rootOverride = null)
     {
+        if (string.IsNullOrWhiteSpace(rootOverride))
+            EnsureBundledInstall();
         var root = ResolveRoot(rootOverride);
         var starter = Path.Combine(root, StarterName);
         if (!File.Exists(starter))
@@ -182,10 +262,11 @@ public static class NativeSettings
     /// </summary>
     public static List<(string Section, string Key, string Value)> Fidelity30Options(bool frameGen, bool nvidia, bool rtx, bool amd, bool intel)
     {
-        // Vendor-specific upscaler selection: RTX gets DLSS, AMD gets FSR, Intel gets XeSS, others fall back to FSR.
+        // Vendor-specific upscaler selection: RTX gets DLSS; AMD and Intel get FSR. Native's frame generation
+        // rejects XeSS as the upscaler (needs DLSS or FSR), so Intel keeps XeSS only as the FG backend.
         var upscaler = rtx ? "dlss"
             : amd ? "fsr"
-            : intel ? "xess"
+            : intel ? "fsr"
             : nvidia ? "fsr"
             : "fsr";
         var frameGenBackend = rtx ? "dlss"

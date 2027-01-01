@@ -81,7 +81,9 @@ public sealed class LauncherSettings
         {
             // A damaged preferences file falls back to defaults; the next Save replaces it.
         }
-        return new LauncherSettings();
+        // Fresh store: Native is the default engine now that the ship zip bundles its runtime and vendor sets.
+        // A legacy store keeps whichever mode Normalize maps its saved (or missing) value to: classic.
+        return File.Exists(paths.SettingsFile) ? new LauncherSettings() : new LauncherSettings { EngineMode = "native" };
     }
 
     /// <summary>Restored backups pass through the same normalization as Load. Throws on unreadable/corrupt JSON.</summary>

@@ -8,7 +8,9 @@
   then writes SHA256SUMS.txt beside the ship folder and prints the table.
 #>
 param(
-    [string]$OutDir = ''
+    [string]$OutDir = '',
+    [string]$ZipPath = '',
+    [switch]$SkipZip
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -51,11 +53,17 @@ $runtimeFiles = @(
     'streamline\license.txt',
     'streamline\reflex.license.txt'
 )
-$expected = @($topFiles) + $alias + $runtimeFiles
+# Native payload bundled beside the launcher: the launcher provisions %LOCALAPPDATA%\Suspect\native from
+# native\ on first use (starter, json, vendor sets for NVIDIA / AMD / Intel, licences). Listed in
+# tools\native-payload.txt so the allowlist stays explicit.
+$payloadManifest = Join-Path $PSScriptRoot 'native-payload.txt'
+$nativePayload = @(Get-Content -LiteralPath $payloadManifest | Where-Object { $_.Trim().Length -gt 0 } | ForEach-Object { 'native\' + $_.Trim() })
+if ($nativePayload.Count -eq 0) { throw "Native payload manifest is empty: $payloadManifest" }
+$expected = @($topFiles) + $alias + $runtimeFiles + $nativePayload
 
 # 1. Every source must exist before the ship folder is touched.
 $missing = New-Object System.Collections.Generic.List[string]
-foreach ($rel in @($topFiles) + $alias + $runtimeFiles) {
+foreach ($rel in @($topFiles) + $alias + $runtimeFiles + $nativePayload) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $rel) -PathType Leaf)) { $missing.Add($rel) }
 }
 if ($missing.Count -gt 0) {
@@ -77,7 +85,7 @@ try {
 catch {
     Copy-Item -LiteralPath (Join-Path $OutDir 'SuspicionVI.exe') -Destination $aliasPath -Force
 }
-foreach ($rel in $runtimeFiles) {
+foreach ($rel in @($runtimeFiles) + @($nativePayload)) {
     $dst = Join-Path $OutDir $rel
     $dir = Split-Path -Parent $dst
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
@@ -94,9 +102,9 @@ if ($extra.Count -gt 0) { throw ("Ship folder contains non-allowlisted file(s):`
 if ($absent.Count -gt 0) { throw ("Ship folder is missing file(s):`n  " + ($absent -join "`n  ")) }
 $topDirs = @(Get-ChildItem -LiteralPath $OutDir -Directory -Force | ForEach-Object Name)
 foreach ($d in $topDirs) {
-    if ($d -notin @('dlss', 'dlssnr', 'streamline')) { throw "Ship folder contains non-allowlisted directory: $d" }
+    if ($d -notin @('dlss', 'dlssnr', 'streamline', 'native')) { throw "Ship folder contains non-allowlisted directory: $d" }
 }
-$banned = @($actual | Where-Object { $_ -match '(?i)(^|\\)(build|logs?|tools?|brand|engine-src|launcher-src|dist|bin|obj|target)(\\|$)|\.(pdb|log|md)$' -and $_ -notin @('NOTICE.md', 'NOTICE-SUSPICION.md') })
+$banned = @($actual | Where-Object { $_ -match '(?i)(^|\\)(build|logs?|tools?|brand|engine-src|launcher-src|dist|bin|obj|target|home|dlss-int8|cache-next)(\\|$)|\.(pdb|log|md)$' -and $_ -notin @('NOTICE.md', 'NOTICE-SUSPICION.md', 'native\fsr\LICENSE.md', 'native\streamline\3rd-party-licenses.md') })
 if ($banned.Count -gt 0) { throw ("Ship folder contains excluded path(s):`n  " + ($banned -join "`n  ")) }
 foreach ($required in @('README.md', 'brand', 'tools', 'logs', 'build', 'engine-src', 'launcher-src')) {
     if (Test-Path -LiteralPath (Join-Path $OutDir $required)) { throw "Ship folder contains excluded path: $required" }
@@ -121,3 +129,38 @@ Write-Output ("hashes      : {0}" -f $sumsPath)
 Write-Output ''
 $rows | Sort-Object Path | ForEach-Object { "{0}  {1,10}  {2}" -f $_.SHA256, $_.Bytes, $_.Path }
 Write-Output 'ship staging OK'
+
+# 6. One-download zip: top-level SuspicionVI\ folder holding the allowlisted ship folder byte for byte.
+if (-not $SkipZip) {
+    if (-not $ZipPath) { $ZipPath = Join-Path (Split-Path -Parent $OutDir) 'SuspicionVI-3.0.0-win-x64.zip' }
+    $ZipPath = [IO.Path]::GetFullPath($ZipPath)
+    $distDir = Split-Path -Parent $ZipPath
+    if (-not (Test-Path -LiteralPath $distDir)) { New-Item -ItemType Directory -Force -Path $distDir | Out-Null }
+    if (Test-Path -LiteralPath $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
+    Add-Type -AssemblyName System.IO.Compression | Out-Null
+    $fs = [IO.File]::Open($ZipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $archive = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($rel in $want) {
+                $srcFull = Join-Path $OutDir $rel
+                $entryName = 'SuspicionVI/' + ($rel -replace '\\', '/')
+                $entry = $archive.CreateEntry($entryName, [System.IO.Compression.CompressionLevel]::Optimal)
+                $entry.LastWriteTime = [DateTimeOffset]::Now
+                $inStream = [IO.File]::OpenRead($srcFull)
+                try {
+                    $outStream = $entry.Open()
+                    try { $inStream.CopyTo($outStream, 1048576) } finally { $outStream.Dispose() }
+                } finally { $inStream.Dispose() }
+            }
+        } finally { $archive.Dispose() }
+    } finally { $fs.Dispose() }
+    $zipLen = (Get-Item -LiteralPath $ZipPath).Length
+    if ($zipLen -ge 2GB) { throw ("Zip exceeds GitHub's 2 GiB release asset limit: {0:N0} bytes" -f $zipLen) }
+    $zipHash = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $zipSums = Join-Path $distDir ((Split-Path -Leaf $ZipPath) + '.sha256')
+    ("{0}  {1}" -f $zipHash, (Split-Path -Leaf $ZipPath)) | Set-Content -LiteralPath $zipSums -Encoding ascii
+    Write-Output ("zip         : {0} ({1:N0} bytes / {2:N1} MB)" -f $ZipPath, $zipLen, ($zipLen / 1MB))
+    Write-Output ("zip sha256  : {0}" -f $zipHash)
+    Write-Output ("zip sums    : {0}" -f $zipSums)
+}

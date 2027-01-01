@@ -44,7 +44,7 @@ $forbiddenExt = @('.exe', '.dll', '.pdb', '.ilk', '.lib', '.exp', '.obj', '.o', 
 $forbiddenPath = @(
     '^references/',
     '^port/bin/',
-    '^port/suspicion/(dlss|dlssnr|streamline)/',
+    '^port/suspicion/(dlss|dlssnr|streamline|native)/',
     '^port/suspicion/build/',
     '^port/suspicion/engine-src/target/',
     '^port/suspicion/logs/',
