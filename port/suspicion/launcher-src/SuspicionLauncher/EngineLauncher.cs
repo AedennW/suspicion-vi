@@ -291,6 +291,15 @@ public sealed class EngineLauncher
         var gpu = NativeSettings.CurrentGpuName();
         var nvidia = NativeSettings.IsNvidiaGpu(gpu);
         var rtx = NativeSettings.IsNvidiaRtxGpu(gpu);
+        var amd = NativeSettings.IsAmdGpu(gpu);
+        var intel = NativeSettings.IsIntelGpu(gpu);
+        // Frame generation 2x on Native: settings.ini carries frame_generation=2x + frame_generator, and the
+        // startup env overrides win over any stale INI value, so Play always matches the launcher toggle.
+        if (frameGen)
+        {
+            env["SUSPECT_NATIVE_FRAME_GENERATION"] = "2x";
+            env["SUSPECT_NATIVE_FRAME_GENERATOR"] = rtx ? "dlss" : amd ? "fsr" : intel ? "xess" : "fsr";
+        }
         var notes = new List<string>();
         if (!File.Exists(gameExe))
             notes.Add($"MISSING game executable: {gameExe}. Place the game files in {gameDirFull} or set the game folder.");

@@ -5778,7 +5778,8 @@ function Invoke-PlayOptions {
         $rNativeFg = Invoke-LauncherCliJson -ExePath $Exe -Arguments @('--plan', '--store', $Store, '--engine-mode', 'native', '--frame-gen', 'on') -ExtraEnv $nativeEnv
         $jNF = $rNativeFg.Json
         $nFgNote = if ($null -ne $jNF) { (@($jNF.Notes) -join ' | ') } else { '' }
-        $nFgOk = ($rNativeFg.ExitCode -eq 0) -and ($null -ne $jNF) -and ($jNF.EngineMode -eq 'native') -and ([bool]$jNF.FrameGenEnabled -eq $true) -and ($nFgNote -match 'frame gen 2x \(experimental\)') -and ((Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $seedSettingsHash)
+        $nFgEnvGen = [string](Get-EnvProp $jNF.Env 'SUSPECT_NATIVE_FRAME_GENERATOR')
+        $nFgOk = ($rNativeFg.ExitCode -eq 0) -and ($null -ne $jNF) -and ($jNF.EngineMode -eq 'native') -and ([bool]$jNF.FrameGenEnabled -eq $true) -and ($nFgNote -match 'frame gen 2x \(experimental\)') -and ([string](Get-EnvProp $jNF.Env 'SUSPECT_NATIVE_FRAME_GENERATION') -eq '2x') -and ($nFgEnvGen -match '^(dlss|fsr|xess)$') -and ((Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256).Hash -eq $seedSettingsHash)
         Assert-True $nFgOk 'play-options: native --frame-gen on plan sets FrameGenEnabled=true and an experimental 2x note without writing settings.ini' ("exit=$($rNativeFg.ExitCode) notes=$nFgNote")
 
         $rNativeNoMods = Invoke-LauncherCliJson -ExePath $Exe -Arguments @('--plan', '--store', $Store, '--engine-mode', 'native', '--no-mods') -ExtraEnv $nativeEnv
@@ -6041,18 +6042,25 @@ function Invoke-PlayOptions {
         Start-Sleep -Milliseconds 650
         [SClick]::Move($proc.Shell, 900, 760); Start-Sleep -Milliseconds 260
         $shotNvOff = Save-Shot $proc.Main 'play-options-14-nvidia-fg-off.png'
-        # NVIDIA page: fgCard=(254,430,552.24,400), fi=(276,448,508.24,364), first row y=478;
-        # FG backend Segmented rect=(536.24,485,248,30), segW=60.5; dlss_ngx center=(690.49,500), off=(569.49,500).
-        Click-At $proc.Shell 690.5 500
+        # NVIDIA page: fgCard=(254,430,552.24,400), fi=(276,448,508.24,364), first row y=478 (master toggle),
+        # second row y=522 (FG backend). FG backend Segmented rect=(536.24,529,248,30), segW=60.5;
+        # dlss_ngx center=(690.49,544), off=(569.49,544). Master toggle switch center=(753,500).
+        Click-At $proc.Shell 753 500
+        $fgMasterOff = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $false -TimeoutMs 3000
+        Assert-True $fgMasterOff 'play-options: Graphics frame_generation toggle turns FrameGenEnabled off in launcher.json' ("FrameGenEnabled=$(Read-JsonRetry $jsonPath | ForEach-Object { $_.FrameGenEnabled })")
+        Click-At $proc.Shell 753 500
+        $fgMasterOn = Wait-JsonField -Path $jsonPath -Field 'FrameGenEnabled' -Expected $true -TimeoutMs 3000
+        Assert-True $fgMasterOn 'play-options: Graphics frame_generation toggle turns FrameGenEnabled back on in launcher.json' ("FrameGenEnabled=$(Read-JsonRetry $jsonPath | ForEach-Object { $_.FrameGenEnabled })")
+        Click-At $proc.Shell 690.5 544
         $fgCtlOn = Wait-JsonField -Path $jsonPath -Field 'UseCustomConfig' -Expected $true -TimeoutMs 3000
         Start-Sleep -Milliseconds 250
         $customText = if (Test-Path -LiteralPath $customToml) { Read-TextRetry $customToml } else { '' }
         Assert-True ($fgCtlOn -and ($customText -match '(?m)^\s*fg_backend\s*=\s*"dlss_ngx"\s*$')) 'play-options: Graphics-group NVIDIA fg_backend control still works (dlss_ngx writes custom.toml)' ("on=$fgCtlOn text=$($customText -replace "`r`n",' / ')")
         [SClick]::Move($proc.Shell, 900, 760); Start-Sleep -Milliseconds 260
         $shotNvOn = Save-Shot $proc.Main 'play-options-15-nvidia-fg-dlss-ngx.png'
-        $nvCardDiff = Get-ShotRectDiffCount $shotNvOff.Path $shotNvOn.Path 254 430 806 520 24
+        $nvCardDiff = Get-ShotRectDiffCount $shotNvOff.Path $shotNvOn.Path 254 430 806 580 24
         Assert-True ($nvCardDiff -gt 10) 'play-options: NVIDIA frame generation card repaints when fg_backend is enabled' "diffPixels=$nvCardDiff"
-        Click-At $proc.Shell 569.5 500
+        Click-At $proc.Shell 569.5 544
         $fgCtlOff = Wait-JsonField -Path $jsonPath -Field 'UseCustomConfig' -Expected $false -TimeoutMs 3000
         $customGone = -not (Test-Path -LiteralPath $customToml)
         Assert-True ($fgCtlOff -and $customGone) 'play-options: clicking fg_backend off restores the preset (UseCustomConfig=false, custom.toml removed)' ("off=$fgCtlOff customGone=$customGone")

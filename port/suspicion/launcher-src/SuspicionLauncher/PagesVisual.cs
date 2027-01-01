@@ -232,15 +232,23 @@ internal sealed partial class ShellView
         Ui.Card(g, fgCard, 14);
         var fi = RectangleF.Inflate(fgCard, -22, -18);
         var fgOff = string.Equals(_app.Val("graphics", "fg_backend"), "off", StringComparison.OrdinalIgnoreCase);
-        CardHeader(g, fi, "Frame generation", fgOff ? "OFF BY DESIGN" : "ENABLED - CAP IS NOT REAL", fgOff ? Brand.Green : Brand.Amber);
+        var fgOn = _app.Settings.FrameGenEnabled;
+        CardHeader(g, fi, "Frame generation",
+            fgOn ? "LAUNCHER 2x ON" : fgOff ? "OFF BY DESIGN" : "ENABLED - CAP IS NOT REAL",
+            fgOn ? Brand.Amber : fgOff ? Brand.Green : Brand.Amber);
         y = fi.Y + 30;
+        // Master toggle for BOTH engines: Native writes settings.ini + env at Play, Classic applies 2x in memory.
+        // Without this a user had no GUI way to persist FrameGenEnabled (the rows below only edit Classic's TOML).
+        ToggleRow(g, new RectangleF(fi.X, y, fi.Width, rowH), "Frame generation 2x", "Next Play: Native gets frame_generation=2x, Classic gets 2x - off keeps a real 30 fps", "tg:graphics.frame_generation", fgOn,
+            () => _app.ToggleFrameGen(), !_app.Busy && !_app.IsRunning && !_app.PreparingShaders);
+        y += rowH;
         var fgb = new[] { "off", "dlss_streamline", "dlss_ngx", "fsr" };
-        RowSegmented(g, new RectangleF(fi.X, y, fi.Width, rowH), "FG backend", "Off by design - every displayed frame is rendered", fgb,
+        RowSegmented(g, new RectangleF(fi.X, y, fi.Width, rowH), "Classic FG backend", "Classic profile only - Native uses the toggle above", fgb,
             ExtraPick("graphics", "fg_backend", fgb, "off"), "seg:graphics.fg_backend",
             v => _app.EditSetting("graphics", "fg_backend", CustomToml.Str(v)));
         y += rowH;
         var fgm = new[] { "off", "2x", "3x", "4x" };
-        RowSegmented(g, new RectangleF(fi.X, y, fi.Width, rowH), "FG multiplier", "Only used when a frame generation backend is on", fgm,
+        RowSegmented(g, new RectangleF(fi.X, y, fi.Width, rowH), "Classic FG multiplier", "Only used when a Classic frame generation backend is on", fgm,
             ExtraPick("graphics", "fg_multiplier", fgm, "off"), "seg:graphics.fg_multiplier",
             v => _app.EditSetting("graphics", "fg_multiplier", CustomToml.Str(v)));
         y += rowH;
@@ -253,7 +261,7 @@ internal sealed partial class ShellView
             ExtraPick("graphics", "fg_camera", cam, "projection"), "seg:graphics.fg_camera",
             v => _app.EditSetting("graphics", "fg_camera", CustomToml.Str(v)));
         y += rowH + 4;
-        Paragraph(g, "Fidelity 30 keeps frame generation off so the 30 fps measurement is real frames. Turning a backend on multiplies displayed frames, not rendered ones - the frame-time file then reports the lower real rate beside the generated rate.",
+        Paragraph(g, "Fidelity 30 defaults to frame generation off so the 30 fps measurement is real frames. With the toggle on, displayed frames double (generated frames sit beside the 30 real ones) and the frame-time file reports both rates.",
             fi.X, y, fi.Width, 10.3f, Brand.Text3, 4, 2.5f);
 
         // ---------- right: VRAM & 8 GB budget ----------

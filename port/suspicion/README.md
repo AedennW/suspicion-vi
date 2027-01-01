@@ -205,10 +205,12 @@ and one larger hint for the selected engine (`Classic: NVIDIA only` or `Native: 
 engine persists in `config\launcher.json` as `EngineMode` (`"native"` default on a fresh store with no
 `launcher.json`; a legacy store keeps `"classic"`, and `"classic"` is the property fallback); the switch is
 disabled while a session is starting or running, and switching engine never writes any engine file — only
-PLAY / `--play` / `--write-config` does. The gutter has **no frame-generation row**; the Graphics group's existing
-**Frame generation** card (Graphics → NVIDIA, `seg:graphics.fg_backend` / `seg:graphics.fg_multiplier`) edits the
-profile keys in `config\custom.toml`, while `FrameGenEnabled` (off by default, persisted in `config\launcher.json`)
-is set only by CLI `--frame-gen on|off` and reported by the Home hero chips and state line.
+PLAY / `--play` / `--write-config` does. The gutter has **no frame-generation row**. `FrameGenEnabled` (off by
+default, persisted in `config\launcher.json`) has a GUI writer: the **Frame generation 2x** master toggle at the top
+of the Graphics → NVIDIA **Frame generation** card (`tg:graphics.frame_generation`) and the clickable Home hero
+**FRAME GEN ON / OFF** chip (`home:frame-gen-toggle`); CLI `--frame-gen on|off` still overrides it for one run. The
+rest of that card (`seg:graphics.fg_backend`, `seg:graphics.fg_multiplier`, `tg:nv.frame_warp_with_fg`,
+`seg:graphics.fg_camera`) edits Classic profile keys in `config\custom.toml` only.
 
 - **Classic** — our `SuspicionVI.exe` fork of Suspect Classic 3.1.0: **NVIDIA only** (GTX 16 / RTX 20+,
   AVX2), runs `fidelity30.toml` with the F10 overlay. Benchmark is Classic-only.
@@ -240,12 +242,17 @@ is set only by CLI `--frame-gen on|off` and reported by the Home hero chips and 
   comments and unrelated keys/sections, skip byte-identical rewrites, and refuse while the game or
   `suspect-native.exe` is running. `--plan` never writes Native files. The offline key map lives in
   `logs\native-classic-research.md`; the contract in `logs\play-options-design.md`.
-- **Frame generation (experimental 2x)** — off by default on both engines and never needed for the 30 fps cap
-  (the cap stays 30). The Home/Play gutter has no frame-gen control; Graphics → NVIDIA keeps the existing
-  **Frame generation** card (`seg:graphics.fg_backend` / `seg:graphics.fg_multiplier`, custom.toml overlay).
-  `FrameGenEnabled` (launcher.json, set via CLI `--frame-gen on|off`) applies on Classic as an in-memory
-  effective-TOML override for that run (`fg_backend="dlss_ngx"`, `fg_multiplier="2x"`; `suspect.toml` on disk is
-  unchanged). On Native it writes `frame_generation=2x` plus `frame_generator=dlss` (RTX) or `fsr`.
+- **Frame generation (2x)** — off by default on both engines and never needed for the 30 fps cap (the real cap
+  stays 30; displayed frames double to 60). Turn it on with the **Frame generation 2x** toggle in Graphics →
+  NVIDIA (Frame generation card) or click the Home hero **FRAME GEN** chip; both write `FrameGenEnabled` to
+  `config\launcher.json`, which is the single source of truth for the next PLAY (CLI `--frame-gen on|off` is a
+  run-only override). On **Native**, Play writes `frame_generation=2x` plus `frame_generator=dlss` (RTX) / `fsr`
+  (AMD/other) / `xess` (Intel) to the profile's `settings.ini` and also exports `SUSPECT_NATIVE_FRAME_GENERATION=2x`
+  and `SUSPECT_NATIVE_FRAME_GENERATOR=<backend>` at launch so a stale INI value cannot turn it off; the game log
+  confirms with `Streamline: frame generation on, 2x (ok)` (the runtime idles FG in menus and when another window
+  is in front, and resumes it in world). On **Classic**, `FrameGenEnabled` applies as an in-memory effective-TOML
+  override for that run (`fg_backend="dlss_ngx"`, `fg_multiplier="2x"`; `suspect.toml` on disk is unchanged), while
+  the card's `fg_backend` / `fg_multiplier` rows remain the Classic-only `custom.toml` profile keys.
 - Test hook: `SUSPICION_NATIVE_ROOT` overrides the Native root for harness/CLI tests only (provisioning is
   skipped while it is set); `SUSPICION_NATIVE_DEFAULT_ROOT` redirects only the default root path for
   provisioning tests; `--engine-mode classic|native` and `--frame-gen on|off` override the saved Play Options for

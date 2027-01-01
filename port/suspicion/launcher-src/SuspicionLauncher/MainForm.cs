@@ -354,6 +354,20 @@ private bool _nativeHost;
         try { Settings.Save(Paths); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
+    /// <summary>
+    /// Launcher-wide frame generation toggle: Native writes frame_generation=2x (+ frame_generator) into its
+    /// settings.ini and the startup env at Play; Classic applies fg_backend=dlss_ngx / fg_multiplier=2x to the
+    /// in-memory effective TOML. Persisted in config\launcher.json.
+    /// </summary>
+    internal void ToggleFrameGen()
+    {
+        if (Busy || IsRunning || PreparingShaders)
+            return;
+        Settings.FrameGenEnabled = !Settings.FrameGenEnabled;
+        SaveSettings();
+        _view.Refresh();
+    }
+
     internal void OnPageShown(string page)
     {
         RefreshPreflight();

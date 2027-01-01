@@ -19,8 +19,10 @@ own Native host, and its own branded engine build. Download one zip, extract it,
 **PLAY**. No installer, no separate runtime hunt, no frame generation required for the 30 fps target.
 
 Fidelity 30 keeps the good graphics — **DLSS Quality + Ray Reconstruction + high/ultra title settings with medium
-shadows, trees and LOD** — locks the cap at **30 fps** and leaves **frame generation off**. Want fewer polygons on
-cars and foliage? The Models page has sliders for that too.
+shadows, trees and LOD** — locks the cap at **30 fps** and leaves **frame generation off** by default. Want frame
+generation? Click the **FRAME GEN** chip on Home or the **Frame generation 2x** toggle in Graphics → NVIDIA and
+launch Native — the game log confirms `Streamline: frame generation on, 2x (ok)` (30 real fps, 60 shown). Want fewer
+polygons on cars and foliage? The Models page has sliders for that too.
 
 > **No game files are shipped or included.** The launcher and engines run against your own GTA VI PC installation
 > (default `C:\Games\GTA6`, strictly read-only). The release zip contains our launcher, our engines and the runtime

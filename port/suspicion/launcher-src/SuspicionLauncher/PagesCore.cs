@@ -51,7 +51,7 @@ internal sealed partial class ShellView
         Typo.Draw(g, Brand.Slogan, c.X + 200, c.Y + 98, Typo.Font(16.5f, FontStyle.Italic), Brand.Alpha(brandAccent, 0.92f));
 
         var textW = Math.Max(220, w - 198 - 372);
-        Paragraph(g, "Fidelity 30: the engine's Best picture (8 GB class) profile tuned on RTX 5060 8 GB, Core Ultra 5 225F and 16 GB RAM: medium shadows, trees, imposters and fur, LOD scale 0.75, 30 fps cap, frame generation off.",
+        Paragraph(g, "Fidelity 30: the engine's Best picture (8 GB class) profile tuned on RTX 5060 8 GB, Core Ultra 5 225F and 16 GB RAM: medium shadows, trees, imposters and fur, LOD scale 0.75, 30 fps cap; frame gen 2x via the FRAME GEN chip or Graphics.",
             c.X + 200, c.Y + 130, textW, 11.5f, Brand.Text2, 2, 3f);
 
         var nativeMode = LauncherSettings.NormalizeEngineMode(_app.Settings.EngineMode) == "native";
@@ -60,8 +60,12 @@ internal sealed partial class ShellView
         var chipY = c.Y + 176;
         foreach (var (text, col) in new[] { ("30 FPS CAP", seasonal ? brandAccent : Brand.Cyan), (frameGenOn ? "FRAME GEN ON" : "FRAME GEN OFF", frameGenOn ? Brand.Amber : Brand.Green), ("DLSS QUALITY", Brand.Text2), ("GREY-HAIR FIX", seasonal ? brandAccent2 : Brand.Lavender) })
         {
+            var pillW = Ui.PillWidth(g, text, 9.2f, 9f);
             Ui.Pill(g, chipX, chipY, text, col, Brand.Alpha(col, 0.11f), 9.2f, 9f, 22f);
-            chipX += Ui.PillWidth(g, text, 9.2f, 9f) + 8f;
+            // The FRAME GEN chip is the one-click launcher toggle: Native settings.ini + Classic 2x on next Play.
+            if (text.StartsWith("FRAME GEN", StringComparison.Ordinal) && !_app.Busy && !_app.IsRunning && !_app.PreparingShaders)
+                Hit("home:frame-gen-toggle", new RectangleF(chipX, chipY, pillW, 22f), () => _app.ToggleFrameGen());
+            chipX += pillW + 8f;
         }
 
         DrawPlayOptions(g, c, nativeMode);
